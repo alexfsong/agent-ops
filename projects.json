@@ -21,6 +21,30 @@
       "name": "agent-ops",
       "repo": "alexfsong/agent-ops",
       "stack": "generic"
+    },
+    {
+      "name": "news-aggregator",
+      "repo": "alexfsong/news-aggregator",
+      "stack": "python",
+      "weight": 1,
+      "worker_schedule": "17 9 * * 2,5",
+      "kit_options": {
+        "allow_default_push": [
+          "digests/**",
+          "state/**"
+        ]
+      },
+      "notes": "Scheduled AI news digest. Its own digest routine (environment news-aggregator-env) commits digests/ and state/ to the default branch and emails via Resend; the worker routine uses Default, which has no Resend key."
+    },
+    {
+      "name": "montessori",
+      "repo": "alexfsong/montessori",
+      "stack": "generic",
+      "weight": 1,
+      "kit_options": {
+        "session_start": "quiet"
+      },
+      "notes": "Socratic tutor skill + progress page artifact. Mostly used for lessons, so the session start stays quiet. No worker schedule: agents only take issues you file."
     }
   ]
 }

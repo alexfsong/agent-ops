@@ -8,17 +8,17 @@
   the collector marks sessions with `ccr.session.id` as cloud.
 
 ## Projects
-- dst-syndicate: kit on branch `claude/agent-kit` (pushed, not merged yet). Worker routine Mon/Thu.
-- agent-ops: on its own kit.
-- news-aggregator: NOT on the kit. Its digest routine commits and pushes to the default branch and emails
-  through Resend; the guard blocks default-branch pushes. Needs a decision: digest pushes to a branch, or a
-  per-repo allowance for that one routine.
-- Montessori: NOT on the kit. Mostly used for tutoring conversations; SessionStart orientation would add
-  queue context to every lesson. Needs a decision: install with a quiet SessionStart, or leave it out.
+- dst-syndicate: kit 1.1.0 on branch `claude/agent-kit` (not merged yet). Worker routine Mon/Thu.
+- news-aggregator: kit 1.1.0 on `claude/agent-kit` (not merged). `allow_default_push: digests/**, state/**`.
+  Its digest routine pushes from inside the CLI (the guard never sees it), so the kit doesn't change it.
+  Worker routine Tue/Fri in Default (no Resend key there, so issue work can't send email).
+- montessori: kit 1.1.0 on `claude/agent-kit` (not merged). `session_start: quiet` keeps lessons free of
+  queue context. No worker schedule: agents only take issues you file.
+- agent-ops: on its own kit; pushed to GitHub.
 - Soma: empty on GitHub; bootstrap when it has code.
 
 ## Next up
-- Create the GitHub repo and push; merge `claude/agent-kit` in dst-syndicate.
+- Merge `claude/agent-kit` in dst-syndicate, news-aggregator and montessori.
 - Create the routines (`ao routines` prints the sheet). Routines use Default unless a project names its own
   environment in projects.json.
 
