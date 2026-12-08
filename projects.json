@@ -1,7 +1,7 @@
 {
   "owner": "alexfsong",
   "control_repo": "alexfsong/agent-ops",
-  "cloud_environment": "agent-portfolio",
+  "cloud_environment": "Default",
   "timezone": "UTC",
   "review_schedule": "23 16 * * 0",
   "defaults": {

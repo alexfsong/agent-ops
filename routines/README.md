@@ -12,7 +12,7 @@ setup sheet generated from `projects.json` (schedules, repositories, prompts).
 
 1. Go to claude.ai/code/routines → **New routine**. In a local Claude Code session you can also type `/schedule`.
 2. **Repository:** for a worker, the one project repo. Its `.claude/` hooks, skills and guard then load normally.
-3. **Environment:** `agent-portfolio`.
+3. **Environment:** the one the sheet names: `Default` unless the project has its own (`environment` in `projects.json`).
 4. **Prompt:** paste from the setup sheet.
 5. **Triggers:**
    - Schedule: the cron from the sheet. Pick night-time hours in *your* timezone, so runs use quota while you sleep.

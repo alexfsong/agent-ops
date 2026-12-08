@@ -617,20 +617,21 @@ def cmd_loop(a):
 
 def cmd_routines(a):
     cfg = load_config()
-    env = cfg.get("cloud_environment", "agent-portfolio")
+    env = cfg.get("cloud_environment", "Default")
     tz = cfg.get("timezone", "UTC")
     worker = (AO_HOME / "routines" / "worker.md").read_text()
     review = (AO_HOME / "routines" / "weekly-review.md").read_text()
-    print(f"# Routine setup sheet ({tz})\nCreate each at claude.ai/code/routines → New routine. Environment: **{env}**.\n")
+    print(f"# Routine setup sheet ({tz})\nCreate each at claude.ai/code/routines → New routine (or /schedule in Claude Code).\n")
     for p in projects(cfg):
         sched = p.get("worker_schedule")
         if not sched:
             continue
-        print(f"## worker · {p['name']}\n- Repository: {p['repo']} (only this one)\n- Schedule (cron, {tz}): `{sched}`")
+        print(f"## worker · {p['name']}\n- Repository: {p['repo']} (only this one)\n- Environment: {p.get('environment') or env}"
+              f"\n- Schedule (cron, {tz}): `{sched}`")
         print("- Optional GitHub trigger: Issues → labeled, filter label = `agent:now`; Pull requests → labeled, label = `agent:fix`")
         print("- Prompt:\n\n" + "\n".join("    " + ln for ln in worker.replace("{repo}", p["repo"]).replace("{name}", p["name"]).splitlines()) + "\n")
     repos = list(dict.fromkeys([cfg.get("control_repo", "")] + [p["repo"] for p in projects(cfg)]))
-    print(f"## weekly review\n- Repositories: {', '.join(r for r in repos if r)}\n- Schedule (cron, {tz}): `{cfg.get('review_schedule', '23 16 * * 0')}`")
+    print(f"## weekly review\n- Repositories: {', '.join(r for r in repos if r)}\n- Environment: {env}\n- Schedule (cron, {tz}): `{cfg.get('review_schedule', '23 16 * * 0')}`")
     print("- Prompt:\n\n" + "\n".join("    " + ln for ln in review.splitlines()))
 
 

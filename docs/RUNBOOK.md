@@ -18,24 +18,24 @@ ntfy, the dashboard, telemetry, and optionally the runner image and its Keychain
 Phone: install **ntfy** (iOS/Android) and subscribe to the topic that `setup.sh` printed. Also turn on
 notifications in the Claude app, to hear when routines finish.
 
-### 3. Cloud environment `agent-portfolio`
-Cloud sessions and routines run in a cloud environment (claude.ai/code → environment settings). Create
-one named `agent-portfolio` (the name `projects.json` → `cloud_environment` expects) with:
-- **Network:** package registries on. Allowed hosts: `ntfy.sh`, plus your collector's host if you run
-  one publicly (below).
-- **Environment variables:** `AGENT_NTFY_URL=https://ntfy.sh/<your topic>`. For telemetry, add the lines
-  from `ao telemetry --target cloud --endpoint https://otel.<your-domain>`.
-- **Network secret:** your collector's host, header `Authorization`, prefix `Bearer`, value `OTLP_TOKEN`
-  from `ops/observability/.env`. Saving a network secret also allows that host.
-- **Setup script** (installs each repo's dependencies once per container):
-  ```bash
-  for d in */; do if [ -x "$d/scripts/agent/setup" ]; then (cd "$d" && scripts/agent/setup) || true; fi; done
-  ```
+### 3. Cloud environments
+Routines run in a cloud environment (claude.ai/code → environment settings). **Default** works for most
+repos: package registries are allowed, GitHub is always reachable, and each repo's SessionStart hook
+installs its dependencies. A project that needs more (extra hosts, a setup script) uses its own
+environment: set `"environment": "<name>"` on its entry in `projects.json`, and `ao routines` will show it.
+Optional additions, on whichever environment a routine uses:
+- **Phone pings from cloud sessions:** allowed host `ntfy.sh` and variable `AGENT_NTFY_URL=https://ntfy.sh/<your topic>`.
+  You don't need this for status changes (blocked, PR ready, CI failing): the dashboard's bridge sends those.
+- **Telemetry from cloud sessions** (needs the VPS collector below): the variables from
+  `ao telemetry --target cloud --endpoint https://otel.<your-domain>`, plus a **network secret** for that host
+  (header `Authorization`, prefix `Bearer`, value `OTLP_TOKEN`). Saving the secret also allows the host.
+- **Faster start** (optional setup script, runs once per new container):
+  `for d in */; do if [ -x "$d/scripts/agent/setup" ]; then (cd "$d" && scripts/agent/setup) || true; fi; done`
 
 ### 4. Routines
 `ao routines` prints a sheet: one **worker** per project (its schedule, an optional GitHub trigger on
 `agent:now` / `agent:fix`, and the prompt), plus the **weekly review**. Create each one at
-claude.ai/code/routines (or `/schedule` in Claude Code) in the `agent-portfolio` environment. On Pro,
+claude.ai/code/routines (or `/schedule` in Claude Code), in the environment the sheet names. On Pro,
 stagger the workers across nights (see `routines/README.md`, *Budget*).
 
 ## Daily and weekly
