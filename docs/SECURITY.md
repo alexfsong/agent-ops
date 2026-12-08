@@ -47,6 +47,9 @@ are plain text).
   session links. On ntfy.sh, anyone who knows the topic name can read it. `setup.sh` generates a random 24-hex
   topic: keep it private, or self-host ntfy (compose profile `ntfy`) and set `AGENT_NTFY_TOKEN` too.
 - **Routine payloads**: the item number, title and URL, sent to your own routine's API trigger.
+- **The Agent sessions dashboard**: a file with your recent sessions' titles, summaries, questions, repo and branch
+  names, models and costs, kept with a private Claude artifact. Anyone you share the dashboard with can read the
+  whole file, whatever the page shows, so share it only with people who may see all of that.
 - **A public collector** (VPS + Caddy, for cloud telemetry): OTLP needs a bearer token, and Grafana sits
   behind its login over TLS.
 

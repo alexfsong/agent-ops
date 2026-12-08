@@ -8,6 +8,12 @@
     "max_parallel": 2,
     "per_project": 1
   },
+  "dashboard": {
+    "url": "https://claude.ai/artifact/Vv4uhVtpsLdhBf8irY3Hm4",
+    "slug": "ea28b606-fcbf-437d-a872-9c967fee6cdb",
+    "dataset": "sessions",
+    "refresh_schedule": "17 8-20/4 * * *"
+  },
   "defaults": {
     "weight": 1,
     "status": "active"

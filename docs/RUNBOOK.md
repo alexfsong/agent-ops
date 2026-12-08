@@ -70,6 +70,22 @@ There are three ways to start several at once. All of them respect `fleet` in `p
 Every agent is a separate cloud session drawing on the same plan limits as your own use. On Pro, 2 at a
 time is a sensible ceiling. Each one shows up in the Claude app, where you can open it and reply directly.
 
+## The Agent sessions dashboard
+
+A private Claude artifact: `dashboard.url` in `projects.json`, and `ao links` prints it. It shows every session of
+yours from the past week. For each one you get what it's doing and its latest progress, plus what it needs from you
+(its question, word for word). You also get its project, its issue, PR and CI when it's on queue work, and a button
+that opens it. Tiles at the top count what needs you, what's working, what's ready for review and what's done. Pick
+a project to narrow it.
+
+It's a snapshot, not live: only a Claude session can read your session list. A session on agent-ops takes a new
+snapshot with `/fleet refresh`. `/fleet` takes one when the last is over an hour old, and so does `/fleet run`
+after starting agents. For a schedule, `ao routines` lists an optional *dashboard refresh* routine: every 4 hours
+by day, and each run is one short session on your plan. The page warns when its snapshot is over 6 hours old.
+
+The snapshot file holds session titles, summaries, questions, repo and branch names, models and costs. Anyone who
+can open the dashboard can read all of it. It stays private to you unless you share it.
+
 ## Daily and weekly
 
 - **When a push arrives:**
@@ -77,8 +93,8 @@ time is a sensible ceiling. Each one shows up in the Claude app, where you can o
     carries on. Or answer on the issue and label it `agent:ready`.
   - 👀 *PR ready*: review in the GitHub app. Merge it, or label it `agent:fix` with review comments.
   - ❌ *CI failing*: open the session and say "fix CI", or label the PR `agent:fix`.
-- **Morning:** `/fleet` (phone) or `ao cockpit` (Mac) for the whole picture, then `/fleet run` to put the day's
-  approved items to work.
+- **Morning:** the sessions dashboard, `/fleet` (phone) or `ao cockpit` (Mac) for the whole picture, then
+  `/fleet run` to put the day's approved items to work.
 - **Feeding the queue:** keep a few `agent:ready` items per project. Use `ao new P "title" --ready`
   (`--now` jumps the queue; `--plan` asks for a plan first), or write the issue in the GitHub app and label it.
 - **Weekly:** read the *Weekly agent review* issue (filed in agent-ops by the review routine). Triage
@@ -138,6 +154,7 @@ Stopped using a local dashboard? `ao telemetry --off --apply` stops new sessions
 | No pushes | `ao secrets --check` should show *phone pushes: on*. Then look at the repo's Actions tab: an `agent-events` run per label change, with its log. Test ntfy: `curl -d test <your topic URL>` |
 | `agent:now` didn't start anything | `ao secrets --check` should show *one-tap dispatch: on*. A failed `agent-events` run (GitHub emails you) has the routine's error, usually an expired or regenerated token: run `ao secrets <project> --routine` again. |
 | `/fleet` can't see a project | That session isn't attached to the repo: `/fleet` adds it with `add_repo`. Approve the prompt. |
+| Sessions dashboard is old or empty | `/fleet refresh` in a session on agent-ops (Claude app → Code). It needs the session and artifact tools, which a session on your Mac doesn't have. |
 | `/fleet` has no session tools | It's running as a local session. Use `ao fleet --run`, or start `/fleet` from the Claude app's Code tab or claude.ai/code. |
 | An item sits in `agent:wip` | The session died or hit the usage limit. After 24h it's stale and gets picked up again, resuming its `claude/issue-<n>-*` branch. To restart now: `scripts/agent/gh-agent release N` (in that repo). |
 | The agent says the guard blocked it | Working as intended. If the rule is wrong for this repo, adjust `.claude/guard-patterns` yourself (agents can't). |

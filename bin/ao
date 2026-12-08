@@ -9,6 +9,7 @@
   ao cockpit [--watch S] [--json]   what's running, what's blocked, what needs you (with agent session links)
   ao fleet [--max K] [--run]        which approved items to start agents on; --run starts them as cloud sessions
   ao links                          GitHub searches for your phone: needs you, PRs to review, proposed, queue
+  ao board --sessions F [--out F]   rows for the Agent sessions dashboard: sessions joined with issues, PRs, CI
   ao new NAME "title" [...]         file an issue (--ready/--now/--plan, --prio, --type, --size)
   ao dispatch NAME N [--now]        approve an issue for agents (agent:ready, or agent:now)
   ao launch NAME [N] [--cloud|--bg] start a Claude Code session on the next (or given) item
@@ -24,6 +25,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import datetime as dt
+import inspect
 import json
 import os
 import re
@@ -515,6 +517,8 @@ def cmd_cockpit(a):
 
 def cmd_links(a):
     cfg = load_config()
+    if cfg.get("dashboard", {}).get("url"):
+        print(f"{'sessions dashboard':<20} {cfg['dashboard']['url']}")
     for name, url in search_links(cfg.get("owner") or cfg["projects"][0]["repo"].split("/")[0]).items():
         print(f"{name:<20} {url}")
 
@@ -588,6 +592,189 @@ def cmd_fleet(a):
         r = subprocess.run(["claude", "--cloud", i["prompt"]], cwd=path, timeout=300)
         if r.returncode != 0:
             sys.exit(f"ao: starting {i['project']}#{i['number']} failed (exit {r.returncode})")
+
+
+# --------------------------------------------------------------------------- board: the Agent sessions dashboard
+# A Claude session on agent-ops (/fleet refresh) writes what list_sessions/get_session returned to a file; this joins
+# it with the GitHub side (the agent's issue, its PR and CI, the queue) into one row per session for the dashboard.
+BOARD_ORDER = ("needs-you", "stopped", "working", "review", "queued", "done")
+TITLE_ITEM_RE = re.compile(r"^([A-Za-z0-9_.-]+)#(\d+)\b")  # sessions started by /fleet: "<project>#<n> <title>"
+BRANCH_ITEM_RE = re.compile(r"^claude/issue-(\d+)(?:-|$)")  # the branch /next-task works on
+ORIGINS = {"web_claude_ai": "web", "ios": "phone", "android": "phone", "claude_code_cli": "CLI", "desktop": "desktop"}
+WHERE = {"anthropic_cloud": "in the cloud", "bridge": "on your computer"}
+
+
+def _dig(d, *path):
+    for k in path:
+        d = d.get(k) if isinstance(d, dict) else None
+    return d
+
+
+def norm_session(s: dict) -> dict:
+    """A session as list_sessions or get_session gives it, raw or already flattened, in the fields the board uses."""
+    pts = {**(_dig(s, "external_metadata", "post_turn_summary") or {}), **(s.get("post_turn_summary") or {})}
+    pick = lambda k: s[k] if s.get(k) not in (None, "") else pts.get(k) or ""  # noqa: E731
+    repo = s.get("repo") or next((u for u in (_dig(x, "git_repository", "url") for x in _dig(s, "session_context", "sources") or []) if u), "")
+    m = re.search(r"github\.com[/:]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", repo)
+    ctx = _dig(s, "external_metadata", "context_usage") or {}
+    used, top = s.get("context_used", ctx.get("used_tokens")), s.get("context_max", ctx.get("max_tokens"))
+    cost = s.get("cost_usd", _dig(s, "external_metadata", "usage", "cost_usd"))
+    outcomes = [b for o in _dig(s, "session_context", "outcomes") or [] for b in _dig(o, "git_repository", "git_info", "branches") or []]
+    branch = s.get("branch") or next(iter(outcomes + list((_dig(s, "external_metadata", "current_branches") or {}).values())), "")
+    model = s.get("model") or _dig(s, "external_metadata", "last_served_model") or s.get("configured_model") or ""
+    mm = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:\D|$)", model)
+    return {"id": s.get("id") or "", "title": " ".join((s.get("title") or "(untitled)").split()),
+            "bucket": (s.get("status_bucket") or "").replace("SESSION_STATUS_BUCKET_", ""),
+            "state": (s.get("session_status") or "").replace("SESSION_STATUS_", ""),
+            "created_at": s.get("created_at") or "", "updated_at": s.get("updated_at") or "",
+            "origin": ORIGINS.get(s.get("origin") or "", (s.get("origin") or "").replace("_", " ")),
+            "where": WHERE.get(s.get("environment_kind") or "", s.get("environment_kind") or ""),
+            "unread": bool(s.get("unread")), "task_summary": s.get("task_summary") or "",
+            "needs_action": pick("needs_action"), "recent_action": pick("recent_action"), "status_detail": pick("status_detail"),
+            "repo": m.group(1) if m else repo, "branch": branch,
+            "model": f"{mm.group(1).title()} {mm.group(2)}" + (f".{mm.group(3)}" if mm.group(3) else "") if mm else model,
+            "context_pct": round(100 * float(used) / float(top)) if used and top else None,
+            "cost_usd": round(float(cost), 2) if cost not in (None, "") else None}
+
+
+def board_status(bucket: str, item: dict | None) -> str:
+    """One of BOARD_ORDER. `bucket` is the session's (WORKING, BLOCKED, REVIEW_READY, COMPLETED, FAILED) or "" when
+    only GitHub knows the work; `item` is the GitHub issue or PR whose newest agent session this is."""
+    st = (item or {}).get("state", "")
+    if bucket == "WORKING":
+        return "working"
+    if bucket == "BLOCKED" or st == "blocked":
+        return "needs-you"
+    if bucket == "FAILED" or (item or {}).get("stale") or (st == "wip" and bucket):
+        return "stopped"  # failed, gone quiet for 24h+, or the session ended without handing the item off
+    if st in ("fix", "now", "ready"):
+        return "queued"
+    if st == "wip":
+        return "working"  # an agent claimed it, and its session isn't on the list
+    if st == "review" or bucket == "REVIEW_READY":
+        return "review"
+    return "done"
+
+
+def _ts(s: str) -> dt.datetime:
+    s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], (s or "").replace("Z", "+00:00"))  # 3.9 wants 6 digits
+    try:
+        t = dt.datetime.fromisoformat(s)
+        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+
+
+def board_rows(sessions: list[dict], gh: dict | None, cfg: dict, days: int = 7, now: dt.datetime | None = None,
+               self_id: str = "") -> list[dict]:
+    """One row per session updated in the last `days` days (not archived, not `self_id`), joined with its GitHub item.
+    Then a row for agent work only GitHub knows of, and one per approved item no agent has started."""
+    now = now or ak.now_utc()
+    as_of = now.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    names = {p["repo"].lower(): p["name"] for p in cfg.get("projects", [])}
+    items, prs = (gh or {}).get("items", []), (gh or {}).get("prs", {})
+    by_sid = {i["session_id"]: i for i in items if i.get("session_id")}
+    by_ref = {(i["project"], i["number"]): i for i in items}
+
+    def pr_of(i):
+        if not i:
+            return None
+        open_prs = prs.get(i["project"], {}).get("open", [])
+        if i["kind"] == "pr":
+            return next((x for x in open_prs if x["number"] == i["number"]), {"number": i["number"], "url": i["url"], "ci": ""})
+        pre = f"claude/issue-{i['number']}"  # the branch /next-task works on
+        return next((x for x in open_prs if (x.get("branch") or "") == pre or (x.get("branch") or "").startswith(pre + "-")), None)
+
+    def gh_cols(i):
+        pr = pr_of(i)
+        own = bool(i) and i["kind"] == "pr"
+        return {"item": (("PR " if own else "#") + str(i["number"])) if i else "", "item_title": i["title"] if i else "",
+                "item_url": i["url"] if i else "", "item_state": i["state"] if i else "",
+                "pr": f"PR {pr['number']}" if pr and not own else "", "pr_url": pr["url"] if pr and not own else "",
+                "ci": (pr or {}).get("ci") or ""}
+
+    rows, driven = [], set()
+    for raw in sessions:
+        s = norm_session(raw)
+        if not s["id"] or s["id"] == self_id or s["state"] == "ARCHIVED" or _ts(s["updated_at"]) < now - dt.timedelta(days=days):
+            continue
+        project = names.get(s["repo"].lower(), s["repo"].split("/")[-1])
+        item = by_sid.get(s["id"])
+        if not item and (m := TITLE_ITEM_RE.match(s["title"])):
+            item = by_ref.get((m.group(1), int(m.group(2))))
+        if not item and (m := BRANCH_ITEM_RE.match(s["branch"])):
+            item = by_ref.get((project, int(m.group(1))))
+        drives = bool(item) and item.get("session_id", "") in ("", s["id"])  # only its newest session takes its state
+        if drives:
+            driven.add((item["project"], item["number"]))
+        status = board_status(s["bucket"], item if drives else None)
+        rows.append({"key": s["id"], "status": status, "title": s["title"], "url": f"https://claude.ai/code/{s['id']}",
+                     "project": item["project"] if item else project, "repo": item["repo"] if item else s["repo"],
+                     "branch": s["branch"], "summary": s["task_summary"] or (s["status_detail"] if s["status_detail"] != s["needs_action"] else ""),
+                     "latest": s["recent_action"],
+                     "needs": s["needs_action"] or ((item or {}).get("question", "") if drives and status == "needs-you" else ""),
+                     **gh_cols(item), "origin": s["origin"], "where": s["where"], "model": s["model"],
+                     "context_pct": s["context_pct"], "cost_usd": s["cost_usd"], "unread": s["unread"],
+                     "started": s["created_at"], "updated": s["updated_at"], "as_of": as_of})
+    for i in [i for i in items if i["state"] in ACTIVE] + (gh or {}).get("queue", []):
+        ref = (i["project"], i["number"])
+        if ref in driven or i["state"] not in ACTIVE + ("now", "ready"):
+            continue
+        driven.add(ref)
+        rows.append({"key": f"{i['project']}#{i['number']}", "status": board_status("", i), "title": i["title"],
+                     "url": i.get("session_url") or "", "project": i["project"], "repo": i["repo"], "branch": "", "summary": "", "latest": "",
+                     "needs": i.get("question", "") if i["state"] == "blocked" else "", **gh_cols(i), "origin": "", "where": "",
+                     "model": "", "context_pct": None, "cost_usd": None, "unread": False,
+                     "started": i.get("created_at") or "", "updated": i.get("updated_at") or "", "as_of": as_of})
+    rows.sort(key=lambda r: _ts(r["updated"]), reverse=True)
+    rows.sort(key=lambda r: BOARD_ORDER.index(r["status"]))
+    return rows
+
+
+def self_session_id() -> str:
+    """This cloud session's id, so a refresh leaves itself out (its own status is over by the time anyone looks)."""
+    v = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "")
+    return "session_" + v[4:] if v.startswith("cse_") else ""
+
+
+def load_sessions(path: str) -> list[dict]:
+    d = json.loads(Path(path).read_text())
+    for k in ("ccr", "data", "sessions"):
+        if isinstance(d, dict) and k in d:
+            d = d[k]
+    if isinstance(d, dict) and "data" in d:
+        d = d["data"]
+    if not isinstance(d, list):
+        sys.exit(f"ao board: {path} should hold a list of sessions")
+    return d
+
+
+def cmd_board(a):
+    cfg = load_config()
+    sessions = load_sessions(a.sessions) if a.sessions else []
+    gh = None if a.no_github else cockpit_data(cfg)
+    self_id = "" if a.keep_self else (a.self or self_session_id())
+    now = ak.now_utc()
+    rows = board_rows(sessions, gh, cfg, a.days, now, self_id)
+    code = "\n\n".join(inspect.getsource(f) for f in (norm_session, board_status, board_rows))
+    meta = [{"label": "Snapshot taken", "value": now.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")},
+            {"label": "Sessions", "value": f"Your Claude Code sessions (cloud and Remote Control) updated in the last {a.days} days, "
+                                           "not archived, as the session list showed them to a Claude session on agent-ops"
+                                           + (" (it leaves itself out)" if self_id else "")},
+            {"label": "GitHub", "value": "Not read" if gh is None else
+             "Issues and PRs labeled agent:* in " + ", ".join(p["repo"] for p in projects(cfg)) + ", with each one's newest agent session, PR and CI"},
+            {"label": "ao board", "value": code, "type": "code", "lang": "python"}]
+    if gh and gh["errors"]:
+        meta.insert(3, {"label": "GitHub errors", "value": "; ".join(gh["errors"])})
+    text = json.dumps({"rows": rows, "meta": meta}, indent=1, ensure_ascii=False)
+    if not a.out:
+        print(text)
+        return
+    Path(a.out).write_text(text + "\n")
+    counts = {k: sum(1 for r in rows if r["status"] == k) for k in BOARD_ORDER}
+    print(f"wrote {a.out}: {len(rows)} row(s) · " + ", ".join(f"{k} {v}" for k, v in counts.items() if v))
+    for e in (gh or {}).get("errors", []):
+        print(f"  ! {e}")
 
 
 def cmd_new(a):
@@ -774,6 +961,14 @@ def cmd_routines(a):
     repos = list(dict.fromkeys([cfg.get("control_repo", "")] + [p["repo"] for p in projects(cfg)]))
     print(f"## weekly review\n- Repositories: {', '.join(r for r in repos if r)}\n- Environment: {env}\n- Schedule (cron, {tz}): `{cfg.get('review_schedule', '23 16 * * 0')}`")
     print("- Prompt:\n\n" + "\n".join("    " + ln for ln in review.splitlines()))
+    board = cfg.get("dashboard", {})
+    if board.get("url"):
+        refresh = (AO_HOME / "routines" / "dashboard-refresh.md").read_text()
+        print(f"\n## dashboard refresh (optional)\nKeeps the Agent sessions dashboard ({board['url']}) fresh between /fleet runs. "
+              "Each run is one short session on your plan's limits.\n"
+              f"- Repositories: {', '.join(r for r in repos if r)}\n- Environment: {env}\n"
+              f"- Schedule (cron, {tz}): `{board.get('refresh_schedule', '17 8-20/4 * * *')}`")
+        print("- Prompt:\n\n" + "\n".join("    " + ln for ln in refresh.splitlines()))
 
 
 EVENT_SECRETS = ("AGENT_NTFY_URL", "AGENT_NTFY_TOKEN", "AGENT_ROUTINE_FIRE_URL", "AGENT_ROUTINE_TOKEN")
@@ -988,6 +1183,10 @@ def main():
     s = sp.add_parser("fleet"); s.add_argument("--max", type=int, help="start this many (default: fill up to fleet.max_parallel)")
     s.add_argument("--per-project", type=int); s.add_argument("--project", action="append"); s.add_argument("--json", action="store_true")
     s.add_argument("--run", action="store_true", help="start them as cloud sessions (claude --cloud)"); s.set_defaults(fn=cmd_fleet)
+    s = sp.add_parser("board", help="snapshot for the Agent sessions dashboard (/fleet refresh uploads it)")
+    s.add_argument("--sessions", help="JSON list of sessions, as list_sessions/get_session gave them"); s.add_argument("--out")
+    s.add_argument("--days", type=int, default=7); s.add_argument("--self", help="session id to leave out (default: this cloud session)")
+    s.add_argument("--keep-self", action="store_true"); s.add_argument("--no-github", action="store_true"); s.set_defaults(fn=cmd_board)
     s = sp.add_parser("secrets"); s.add_argument("names", nargs="*"); s.add_argument("--routine", action="store_true")
     s.add_argument("--check", action="store_true"); s.set_defaults(fn=cmd_secrets)
     s = sp.add_parser("new"); s.add_argument("project"); s.add_argument("title"); s.add_argument("--body"); s.add_argument("--body-file")

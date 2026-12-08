@@ -11,6 +11,9 @@ nothing heavy runs on the Mac.
   answer it in the Claude app (Code tab), on claude.ai/code or in the desktop app.
 - **One session to run them all.** `/fleet` in a session on this repo shows what every agent is doing and
   what needs me. It starts agents on the approved queue and relays my answers.
+- **Every session on one page.** The *Agent sessions* dashboard (a private Claude artifact; `ao links` prints its
+  link) lists your sessions from the past week: what each is doing, what it needs from you, its issue, PR and CI,
+  and a button to open it. `/fleet` keeps it fresh.
 - **Pushes, and one-tap starts.** Each repo's GitHub Actions push to my phone (ntfy) when an agent starts,
   asks a question, opens a PR or breaks CI. Labeling an issue `agent:now` in the GitHub app starts an agent
   on it.
@@ -36,6 +39,7 @@ flowchart LR
 |---|---|---|
 | Watch an agent, answer it | Claude app → Code | Claude desktop app or claude.ai/code |
 | What needs me, across everything | ntfy pushes · `/fleet` in a session on agent-ops | `ao cockpit` (with session links) · `/fleet` |
+| Every session at a glance | the Agent sessions dashboard | same |
 | Start agents | label `agent:now` · `/fleet run` | `ao fleet --run` · `/fleet run` |
 | PRs, approvals | GitHub app · `ao links` searches | GitHub · `ao dispatch` |
 | Usage | claude.ai → Settings → Usage | same |
@@ -59,7 +63,7 @@ Details are in [docs/RUNBOOK.md](docs/RUNBOOK.md), including the optional Grafan
 
 | You want to… | Do this |
 |---|---|
-| See what needs you | ntfy pushes, `/fleet`, `ao cockpit` (or `--watch 60`), `ao links` |
+| See what needs you | ntfy pushes, the sessions dashboard, `/fleet`, `ao cockpit` (or `--watch 60`), `ao links` |
 | Give agents work | `ao new <project> "title" --ready`, or label an issue `agent:ready` (`agent:now` = start now) |
 | Start several agents | `/fleet run 3`, or `ao fleet --run` on the Mac (limits: `fleet` in `projects.json`) |
 | Answer a blocked agent | Tap the push: it opens the agent's session. Reply there, or `/fleet answer <project>#N …` |
@@ -69,7 +73,7 @@ Details are in [docs/RUNBOOK.md](docs/RUNBOOK.md), including the optional Grafan
 
 ## Commands
 
-`ao doctor` · `bootstrap PATH` · `sync [--check]` · `labels` · `queue` · `cockpit` · `fleet` · `links` · `new` ·
+`ao doctor` · `bootstrap PATH` · `sync [--check]` · `labels` · `queue` · `cockpit` · `fleet` · `board` · `links` · `new` ·
 `dispatch` · `launch` · `loop` · `routines` · `secrets` · `telemetry` · `dashboard` · `report`. Run `ao -h` for
 the details.
 

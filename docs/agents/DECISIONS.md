@@ -2,6 +2,12 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-08 · **The sessions dashboard is a snapshot that sessions refresh, not a live page.** The session list is
+  only reachable through a cloud session's tools, so no page can query it. `/fleet` (or an optional routine) reads
+  it, `ao board` joins it with GitHub deterministically and tested, and the page reads one JSON file. It covers every
+  session, not only queue agents, since most of the work happens in sessions started by hand. Alternatives:
+  Grafana/OTel (needs Docker, and doesn't know what a session waits on), polling from the Mac (no API for the
+  session list), the Claude app's list alone (no questions, issues, PRs or CI side by side).
 - 2026-12-08 · **Cloud-first: the session is the unit you watch.** Agents run as cloud sessions; the Claude app
   (phone, desktop, web) is the live view and the reply box. Docker (Grafana, runner) becomes optional, because an
   8 GB Mac can't spare ~2 GB for it. Alternatives: keep Grafana local (too heavy), host it (a VPS remains an option).

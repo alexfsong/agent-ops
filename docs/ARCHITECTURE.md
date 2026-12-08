@@ -86,6 +86,7 @@ flowchart LR
   ev -- "agent:now / agent:fix → API trigger" --> r[worker routine] --> s
   gh -- "ao cockpit --json: items + session links" --> fleet[/fleet session/]
   fleet -- "list / create / message sessions" --> s
+  fleet -- "refresh: ao board → snapshot file" --> dash[(Agent sessions dashboard)]
   app([Claude app · claude.ai/code · desktop]) <-- "watch, answer, steer" --> s
 ```
 
@@ -104,6 +105,12 @@ flowchart LR
 - **`/fleet`** (agent-ops only) combines GitHub (`ao cockpit --json`, `ao fleet --json`) with the session tools
   of a cloud session (`list_sessions`, `create_session`, `send_message`…). It starts, watches and steers agents
   from one conversation, and approvals stay with you.
+- **The Agent sessions dashboard** is a Claude artifact (the Data type) that reads one JSON file. To refresh it, a
+  session reads `list_sessions` and `get_session`. `ao board` then joins them with GitHub: it finds the item each
+  session works on (by the item's trail link, a `<project>#<n>` title or a `claude/issue-<n>` branch), plus the PR
+  on that branch and its CI. It sorts every session into needs-you, stopped, working, review, up next or done.
+  The session uploads the file and points the dashboard at it. It's a snapshot because the session list is only
+  reachable through a session's tools, not from a page.
 
 ## 5. Observability (optional, Docker)
 
