@@ -485,7 +485,7 @@ def cmd_launch(a):
     p = projects(load_config(), [a.project])[0]
     path = need_path(p)
     prompt = f"/next-task {a.number}" if a.number else "/next-task"
-    host = "mac" if sys.platform == "darwin" else "local"
+    host = "local"  # same label the collector gives plain sessions
     if a.cloud:  # runs in the cloud: labelled there (project from the repo's settings, host.kind=cloud)
         cmd = ["claude", "--cloud", prompt]
     elif a.bg:
@@ -629,7 +629,7 @@ def cmd_routines(a):
         print(f"## worker · {p['name']}\n- Repository: {p['repo']} (only this one)\n- Schedule (cron, {tz}): `{sched}`")
         print("- Optional GitHub trigger: Issues → labeled, filter label = `agent:now`; Pull requests → labeled, label = `agent:fix`")
         print("- Prompt:\n\n" + "\n".join("    " + ln for ln in worker.replace("{repo}", p["repo"]).replace("{name}", p["name"]).splitlines()) + "\n")
-    repos = [cfg.get("control_repo", "")] + [p["repo"] for p in projects(cfg)]
+    repos = list(dict.fromkeys([cfg.get("control_repo", "")] + [p["repo"] for p in projects(cfg)]))
     print(f"## weekly review\n- Repositories: {', '.join(r for r in repos if r)}\n- Schedule (cron, {tz}): `{cfg.get('review_schedule', '23 16 * * 0')}`")
     print("- Prompt:\n\n" + "\n".join("    " + ln for ln in review.splitlines()))
 

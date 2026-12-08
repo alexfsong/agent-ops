@@ -1,0 +1,90 @@
+# Architecture
+
+Four parts, each usable on its own: the **kit** that makes a repo agent-ready, the **queue** that says
+what to work on, the **hosts** that run sessions, and the **observability** that tells you what happened.
+Why each choice was made is in [docs/agents/DECISIONS.md](agents/DECISIONS.md).
+
+## 1. The kit (per repo)
+
+`ao bootstrap PATH --stack S` installs it; `ao sync` keeps every project on the current version
+(`KIT_VERSION`). There are three kinds of files:
+
+| Kind | Files | On sync |
+|---|---|---|
+| managed | `.claude/hooks/kit/*`, `.claude/skills/*`, `.claude/agents/*`, `scripts/agent/{agentkit.py,gh-agent,secret-scan}`, `docs/agents/README.md`, `.github/workflows/agent-verify.yml`, issue template | overwritten |
+| seeded | `scripts/verify`, `scripts/agent/setup`, `.claude/guard-patterns`, `docs/agents/{PROGRESS,DECISIONS,ROADMAP}.md`, PR template | written once, then the project owns them |
+| merged | `.claude/settings.json` (permissions are unioned, kit hooks replaced, `OTEL_RESOURCE_ATTRIBUTES=project=<name>` set), the `CLAUDE.md` block between `agent-kit:start/end`, `.gitignore` lines | updated in place |
+
+Hooks (all Python, stdlib only):
+
+- **SessionStart** runs `scripts/agent/setup` and prints the queue head, the current claim and the memory files.
+- **PreToolUse guard** checks every Bash command and file path. It blocks pushes to protected or default
+  branches, force pushes, `gh pr merge`, secrets (paths and env dumps), deploy commands, writes to the
+  guardrail files, and each repo's own `.claude/guard-patterns`. It also looks inside `bash -c`, `eval`,
+  `sudo` and `env` wrappers. Exit code 2 blocks the call and tells the agent why.
+- **Stop gate** applies only while the session holds a claim. If the tree changed since the last
+  `scripts/verify` stamp it runs verify. It asks for PROGRESS and journal updates, and requires a hand-off:
+  a PR or a `block` question. A session gets 3 nudges (1 when someone is watching), then is let go.
+- **Notification** sends "Claude needs you" to your phone through ntfy.
+
+The verify stamp is a hash of the working tree (code only: `*.md` and `docs/**` are excluded), stored in
+`.claude/state/verify.json`. A session that already ran verify on the same code isn't made to run it again.
+
+## 2. The queue (GitHub issues + labels)
+
+```mermaid
+stateDiagram-v2
+  [*] --> proposed: agent or /groom suggests
+  proposed --> ready: you approve (agent:ready)
+  [*] --> ready: you file it ready
+  ready --> wip: session claims it
+  wip --> review: PR opened (gh-agent pr)
+  wip --> blocked: question asked (gh-agent block)
+  blocked --> ready: you answer
+  review --> fix: you request changes (agent:fix on the PR)
+  fix --> review: agent pushes fixes
+  review --> [*]: you merge
+  wip --> ready: stale >24h, picked up again
+```
+
+The pick order is `agent:fix` PRs first, then `agent:now`, then `agent:ready`, then stale `agent:wip`.
+Within each group items go by `prio:p0`–`p3`, then project weight, then age. `blocked`, `human-only`
+and fresh `wip` items are never picked. Everything goes through `gh api` (REST), because GraphQL `gh`
+commands fail in cloud sessions. `scripts/agent/gh-agent` is the only client agents use. Its comments
+carry a session link, so you can jump from an issue to the session that worked on it.
+
+## 3. Hosts
+
+| Host | Started by | Permissions | Labelled |
+|---|---|---|---|
+| Cloud routine | schedule or GitHub label trigger (claude.ai/code/routines) | cloud sandbox; pushes only to `claude/*` | `host.kind=cloud` |
+| Cloud on demand | `ao launch P N --cloud` | same | `cloud` |
+| Mac, interactive | `ao launch P [N]` or plain `claude` | your usual prompts | `local` |
+| Mac, headless | `ao loop P` | `acceptEdits` + the guard hook | `loop` |
+| Firewalled runner | `ao loop P --docker` | `bypassPermissions`, but only inside a container with default-deny egress, no capabilities and no sudo | `runner` |
+
+## 4. Observability
+
+```mermaid
+flowchart LR
+  cc[Claude Code sessions] -- OTLP :4318 local / :443 via Caddy for cloud --> col[OTel collector]
+  col -- metrics --> prom[(Prometheus, 400d)]
+  col -- events --> loki[(Loki)]
+  gh[(GitHub)] -- REST, every 5 min --> bridge[bridge.py]
+  bridge -- agent_* metrics --> prom
+  bridge -- state changes --> ntfy([ntfy])
+  prom & loki --> graf[Grafana: Agent cockpit, Claude Code usage]
+  graf -- alerts webhook --> bridge
+```
+
+- Labels come from settings. Each repo's settings set `project=`; Claude Code honours
+  `OTEL_RESOURCE_ATTRIBUTES` from repo settings, though not the exporter variables. Sessions started by
+  `ao` add `host.kind` through `--settings`, because settings env beats the process environment. The
+  collector marks sessions that carry `ccr.session.id` as `cloud` and everything else as `local`.
+- The collector drops session ids from metrics (cardinality) along with personal identifiers (email,
+  account and organization ids). Loki keeps session ids, for drill-down.
+- The bridge exports queue depth, items by state, stale work, PRs and CI state as `agent_*` metrics. It
+  pushes a phone notification when something changes state (blocked, ready for review, CI failing,
+  merged…) and relays Grafana alerts (token burn spike, bridge down) to ntfy.
+- `ops/observability/smoke_test.py` sends synthetic telemetry and checks every dashboard query, the
+  provisioning, the label rules and the alert path end to end.
