@@ -32,11 +32,13 @@ without refreshing by hand.
 **Not verified.**
 - The pane in the real apps. It loads in this session when the turn ends, so the first real look is the user's.
 - Whether the phone app draws `Input` (a surface draws one only if the app declared it). `@n` covers it if not.
-- How long an idle cloud session keeps its machine (and so the mod).
+- How long an idle cloud session runs before it sleeps. This one restarted within about 4 hours.
 - Whether a plugin in a repo's `.claude/skills/<name>` would load by itself in every session on that repo, as the
   plugin reference says. Testing it needs a second Claude Code process inside this session's container, so it
   wasn't tried.
 
 **Surprises.**
+- After an idle restart, the repo and the mods folder were still there, but the mod didn't load until the
+  plugin-authoring skill loaded again. `/fleet cockpit` covers that.
 - A mod can call any connected MCP server from code, so the live view costs nothing per refresh.
 - `atom()` needs literal `{ plugin, key }` objects: validate rejects a helper that builds them.

@@ -87,8 +87,9 @@ what they need: **Needs you** (with each question word for word), **Working** (w
   or steer it. It's not enough to approve a permission prompt or to authorize something its rules hold back. For
   those, tap **Open session**. On a phone whose app doesn't show the reply boxes, use `@N` in the chat.
 - **Keeping it:** the pane is a mod (`plugins/agent-cockpit`) that `/fleet cockpit` copies into that session's
-  machine. A cloud machine is reclaimed after a while with no activity. When you come back and the pane is gone,
-  type `/fleet cockpit` again. While it's loaded, `/cockpit` reopens a closed pane.
+  machine. A session sleeps after a while with no activity, and when it starts again the mod isn't loaded by itself.
+  When you come back and the pane is gone, type `/fleet cockpit` again. While it's loaded, `/cockpit` reopens a
+  closed pane.
 
 ## The Agent sessions dashboard
 
@@ -174,7 +175,7 @@ Stopped using a local dashboard? `ao telemetry --off --apply` stops new sessions
 | No pushes | `ao secrets --check` should show *phone pushes: on*. Then look at the repo's Actions tab: an `agent-events` run per label change, with its log. Test ntfy: `curl -d test <your topic URL>` |
 | `agent:now` didn't start anything | `ao secrets --check` should show *one-tap dispatch: on*. A failed `agent-events` run (GitHub emails you) has the routine's error, usually an expired or regenerated token: run `ao secrets <project> --routine` again. |
 | `/fleet` can't see a project | That session isn't attached to the repo: `/fleet` adds it with `add_repo`. Approve the prompt. |
-| The Agents pane is gone | The session's machine was reclaimed while idle. Type `/fleet cockpit` again in that session. |
+| The Agents pane is gone | The session slept and restarted, and the mod doesn't load again by itself. Type `/fleet cockpit` again in that session. |
 | The Agents pane says it can't read the session list | It retries every 20 seconds. If it doesn't recover, the session has no session tools (a session on your Mac): use one in the Claude app's Code tab. |
 | An agent didn't act on a reply from the pane | It may need a permission or treat the request as beyond what a relayed message can authorize. Open its session and answer there. |
 | Sessions dashboard is old or empty | `/fleet refresh` in a session on agent-ops (Claude app → Code). It needs the session and artifact tools, which a session on your Mac doesn't have. |

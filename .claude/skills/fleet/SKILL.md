@@ -96,8 +96,9 @@ chat, answers card n the same way. The mod is `plugins/agent-cockpit` (its READM
 4. Reply in one line: the Agents pane opens when this turn ends. If they are asked "Turn on the mods Claude writes
    in this session?", the answer is "Turn them on".
 
-The mod lives on this session's machine. A cloud machine is reclaimed after a while with no activity, so if the user
-comes back and the pane is gone, run these steps again.
+The mod lives on this session's machine. After the session restarts (idle sessions sleep), the mod isn't loaded
+by itself, even when its files are still there. So if the user comes back and the pane is gone, run these steps
+again: step 2 is what turns the loading back on.
 
 ## refresh (the Agent sessions dashboard)
 

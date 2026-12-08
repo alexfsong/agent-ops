@@ -16,8 +16,8 @@ In a cloud session on agent-ops, type `/fleet cockpit`. Claude copies this folde
 The pane opens when that turn ends. After that, `/cockpit` reopens it in that session. Closing the pane keeps it
 closed in that session until you type `/cockpit`.
 
-A cloud session's machine is reclaimed after a while with no activity, and the mod goes with it. When you come back
-and the pane is gone, type `/fleet cockpit` again.
+A cloud session sleeps after a while with no activity. When it starts again, the mod isn't loaded by itself, even
+though its files are still there. When you come back and the pane is gone, type `/fleet cockpit` again.
 
 ## What it can and can't do
 
