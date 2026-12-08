@@ -1,0 +1,6 @@
+{
+  "permissions": {
+    "allow": ["Bash(npm ci*)", "Bash(npm test*)", "Bash(npm run compile*)", "Bash(npm run test*)", "Bash(npx hardhat compile*)", "Bash(npx hardhat test*)"],
+    "deny": ["Bash(npx hardhat vars *)", "Bash(npx hardhat verify *)", "Bash(npx hardhat ignition deploy *)"]
+  }
+}

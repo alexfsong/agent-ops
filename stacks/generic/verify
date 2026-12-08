@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# This project's definition of "works". Agents run it before every PR, and CI runs it on every PR.
+# Humans own this file (the agent guard blocks edits to it). Replace the placeholder with real checks.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -f Makefile ] && grep -qE '^test:' Makefile; then echo "== make test"; make test; else
+  echo "WARNING: no checks defined yet. Edit scripts/verify so agents can prove their work." >&2
+fi
+echo "== secret scan"
+python3 scripts/agent/secret-scan
+python3 scripts/agent/agentkit.py stamp >/dev/null 2>&1 || true
+echo "verify: OK"

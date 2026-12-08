@@ -1,0 +1,11 @@
+# Public HTTPS for a VPS (docker compose --profile public up -d). Point both DNS names at the server first.
+# Cloud sessions send OTLP to https://$OTLP_DOMAIN with "Authorization: Bearer $OTLP_TOKEN"
+# (set as a network secret on the cloud environment). The collector checks the token.
+{$OTLP_DOMAIN} {
+	reverse_proxy otel-collector:4319
+}
+
+# Grafana has its own login. Set a strong GRAFANA_ADMIN_PASSWORD before exposing it.
+{$GRAFANA_DOMAIN} {
+	reverse_proxy grafana:3000
+}

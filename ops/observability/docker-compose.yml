@@ -1,0 +1,110 @@
+# agent-ops observability: Claude Code telemetry + the GitHub work queue, on one Grafana, with phone alerts.
+#   cp .env.example .env && edit it && docker compose up -d        → http://localhost:3000
+#   docker compose --profile public up -d                         → also Caddy (HTTPS for a VPS: cloud sessions can report in)
+#   docker compose --profile ntfy up -d                           → also a self-hosted ntfy server
+name: agent-ops
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:${OTELCOL_VERSION:-0.166.0}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    environment:
+      OTLP_TOKEN: ${OTLP_TOKEN:-change-me}
+    ports:
+      - "${BIND:-127.0.0.1}:4317:4317"   # OTLP gRPC (local, no auth)
+      - "${BIND:-127.0.0.1}:4318:4318"   # OTLP HTTP (local, no auth)
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v3.16.0}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=400d
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus:/prometheus
+    ports:
+      - "${BIND:-127.0.0.1}:9090:9090"
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:${LOKI_VERSION:-3.7.11}
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - loki:/loki
+    restart: unless-stopped
+
+  bridge:
+    image: python:3.12-slim
+    command: ["python", "-u", "/agent-ops/ops/observability/bridge/bridge.py"]
+    working_dir: /agent-ops
+    volumes:
+      - ../..:/agent-ops:ro
+      - bridge:/data
+    environment:
+      GH_TOKEN: ${GH_TOKEN:-}
+      NTFY_URL: ${NTFY_URL:-}
+      NTFY_TOKEN: ${NTFY_TOKEN:-}
+      REFRESH_SECONDS: ${REFRESH_SECONDS:-300}
+      DASHBOARD_URL: ${GRAFANA_URL:-http://localhost:3000}/d/agent-cockpit
+      HTTPS_PROXY: ${BRIDGE_HTTPS_PROXY:-}
+      SSL_CERT_FILE: ${BRIDGE_SSL_CERT_FILE:-}
+      PYTHONDONTWRITEBYTECODE: "1"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-13.2.7}
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: ${GRAFANA_URL:-http://localhost:3000}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/agent-cockpit.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - "${BIND:-127.0.0.1}:3000:3000"
+    depends_on: [prometheus, loki, bridge]
+    restart: unless-stopped
+
+  caddy:
+    profiles: [public]
+    image: caddy:${CADDY_VERSION:-2.11.9}
+    environment:
+      OTLP_DOMAIN: ${OTLP_DOMAIN:-otel.localhost}
+      GRAFANA_DOMAIN: ${GRAFANA_DOMAIN:-grafana.localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    ports:
+      - "80:80"
+      - "443:443"
+    restart: unless-stopped
+
+  ntfy:
+    profiles: [ntfy]
+    image: binwiederhier/ntfy:${NTFY_VERSION:-v2.38.3}
+    command: ["serve"]
+    environment:
+      NTFY_BASE_URL: ${NTFY_BASE_URL:-http://localhost:8080}
+      NTFY_CACHE_FILE: /var/cache/ntfy/cache.db
+      NTFY_BEHIND_PROXY: "true"
+    volumes:
+      - ntfy:/var/cache/ntfy
+    ports:
+      - "${BIND:-127.0.0.1}:8080:80"
+    restart: unless-stopped
+
+volumes:
+  prometheus:
+  loki:
+  grafana:
+  bridge:
+  caddy:
+  ntfy:

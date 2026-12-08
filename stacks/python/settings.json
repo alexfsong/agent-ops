@@ -1,0 +1,6 @@
+{
+  "permissions": {
+    "allow": ["Bash(uv sync*)", "Bash(uv run *)", "Bash(.venv/bin/python -m pytest*)", "Bash(.venv/bin/pip install*)", "Bash(python3 -m pytest*)", "Bash(pytest*)", "Bash(ruff *)"],
+    "deny": ["Bash(twine *)", "Bash(uv publish*)"]
+  }
+}

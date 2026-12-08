@@ -1,0 +1,11 @@
+# Repo-specific guard rules, one Python regex per line, optional " ## reason".
+# Checked against every Bash command an agent runs (after heredoc bodies are stripped).
+# Seeded by agent-ops for Hardhat projects; this file is yours to extend.
+
+# Secrets live in Hardhat's vars store; agents never read or change them.
+\bhardhat\s+vars\b ## Hardhat vars hold keys and API tokens: agents never read or change them.
+# Anything aimed at a real network (only the in-process hardhat network and localhost are allowed).
+--network(?:\s+|=)(?!hardhat\b|localhost\b)\S+ ## Agents only use the in-process hardhat network; real networks are for humans.
+\bHARDHAT_NETWORK=(?!hardhat\b|localhost\b)\S+ ## Agents only use the in-process hardhat network.
+# Publishing source to explorers / deploying
+\bhardhat\s+(?:verify|ignition\s+deploy)\b ## Verifying and deploying contracts are for humans.

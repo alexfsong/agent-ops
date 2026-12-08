@@ -1,0 +1,51 @@
+name: Agent task
+description: A unit of work an agent (or a human) can finish in one session.
+title: "[task] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Write it so a capable engineer with no context could finish it in one sitting.
+        Labels to dispatch it:
+        - **`agent:ready`**: an agent may pick it up on its next run.
+        - **`agent:now`**: dispatch it immediately.
+        - **`agent:needs-plan`**: an agent writes a plan for you to approve first.
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be true when this is done, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Checkable statements. A reviewer should be able to tick each one.
+      value: |
+        - [ ] 
+        - [ ] 
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and pointers
+      description: Relevant files, links, earlier decisions, constraints.
+  - type: textarea
+    id: verify
+    attributes:
+      label: How to verify
+      description: Tests to add or run, commands, manual checks.
+  - type: textarea
+    id: out
+    attributes:
+      label: Out of scope
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size guess
+      options:
+        - "s: under an hour"
+        - "m: one focused session"
+        - "l: too big, needs splitting"

@@ -1,0 +1,77 @@
+# Threshold alerts on telemetry. Work-queue events (blocked, review, CI failure, stale, merged)
+# come from the bridge directly, one message per change, so they aren't duplicated here.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: agent-ops
+    folder: Agent ops
+    interval: 5m
+    rules:
+      - uid: token-burn
+        title: Claude Code token burn spike
+        condition: C
+        for: 0m
+        noDataState: OK
+        execErrState: OK
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Claude Code used {{ humanize $values.B.Value }} tokens in the last hour: check for a runaway loop.'
+        data:
+          - refId: A
+            relativeTimeRange: {from: 3600, to: 0}
+            datasourceUid: prom
+            model:
+              refId: A
+              expr: 'sum(increase({__name__=~"claude_code_token_usage.*"}[1h])) or vector(0)'
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: gt, params: [5000000]}
+      - uid: bridge-down
+        title: Agent dashboard can't reach GitHub
+        condition: C
+        for: 30m
+        noDataState: Alerting
+        execErrState: OK
+        labels:
+          severity: warning
+        annotations:
+          summary: 'The agent-ops bridge has not refreshed from GitHub for 30+ minutes (token expired? network?).'
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: prom
+            model:
+              refId: A
+              expr: 'max(agent_exporter_up)'
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: {type: lt, params: [1]}

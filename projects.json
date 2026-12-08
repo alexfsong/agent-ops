@@ -1,0 +1,21 @@
+{
+  "owner": "alexfsong",
+  "control_repo": "alexfsong/agent-ops",
+  "cloud_environment": "agent-portfolio",
+  "timezone": "UTC",
+  "review_schedule": "23 16 * * 0",
+  "defaults": {
+    "weight": 1,
+    "status": "active"
+  },
+  "projects": [
+    {
+      "name": "dst-syndicate",
+      "repo": "alexfsong/dst-syndicate",
+      "stack": "hardhat",
+      "weight": 2,
+      "worker_schedule": "17 9 * * 1,4",
+      "notes": "TERAO play-money coin + Governor on Base Sepolia. Agents never deploy or touch the network."
+    }
+  ]
+}

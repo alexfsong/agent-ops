@@ -1,0 +1,5 @@
+# Repo-specific guard rules, one Python regex per line, optional " ## reason".
+# Checked against every Bash command an agent runs (after heredoc bodies are stripped).
+# Examples:
+#   \bmake\s+deploy\b ## Deploys are for humans.
+#   \bpsql\b.*\bprod ## No production database access.

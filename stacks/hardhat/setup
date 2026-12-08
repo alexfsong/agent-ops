@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Install dependencies when missing or stale. Idempotent: run by the SessionStart hook, CI and `ao`.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
+  npm ci --no-audit --no-fund --loglevel=error
+fi

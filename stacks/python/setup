@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Install dependencies when missing or stale. Idempotent: run by the SessionStart hook, CI and `ao`.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if command -v uv >/dev/null 2>&1 && [ -f pyproject.toml ]; then
+  uv sync --all-extras --quiet 2>/dev/null || uv sync --quiet
+  exit 0
+fi
+[ -d .venv ] || python3 -m venv .venv
+stamp=.venv/.agent-setup
+newest=$(ls -t pyproject.toml requirements*.txt 2>/dev/null | head -1 || true)
+if [ -f "$stamp" ] && [ -n "$newest" ] && [ ! "$newest" -nt "$stamp" ]; then exit 0; fi
+.venv/bin/pip install -q --upgrade pip
+for f in requirements.txt requirements-dev.txt; do [ -f "$f" ] && .venv/bin/pip install -q -r "$f"; done
+if [ -f pyproject.toml ]; then .venv/bin/pip install -q -e ".[dev]" 2>/dev/null || .venv/bin/pip install -q -e .; fi
+.venv/bin/pip install -q pytest >/dev/null 2>&1 || true
+touch "$stamp"

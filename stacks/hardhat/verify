@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# This project's definition of "works". Agents run it before every PR, and CI runs it on every PR.
+# Humans own this file (the agent guard blocks edits to it). Extend it as the project grows.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -d node_modules ] || scripts/agent/setup
+echo "== compile"
+npx hardhat compile --quiet
+echo "== test (in-process hardhat network only)"
+npx hardhat test
+echo "== secret scan"
+python3 scripts/agent/secret-scan
+python3 scripts/agent/agentkit.py stamp >/dev/null 2>&1 || true
+echo "verify: OK"

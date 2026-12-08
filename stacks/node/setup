@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Install dependencies when missing or stale. Idempotent: run by the SessionStart hook, CI and `ao`.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+lock=""; for f in pnpm-lock.yaml yarn.lock bun.lockb bun.lock package-lock.json; do [ -f "$f" ] && { lock=$f; break; }; done
+if [ -d node_modules ] && [ -n "$lock" ] && [ ! "$lock" -nt node_modules ]; then exit 0; fi
+case "$lock" in
+  pnpm-lock.yaml) corepack enable >/dev/null 2>&1 || true; pnpm install --frozen-lockfile ;;
+  yarn.lock) corepack enable >/dev/null 2>&1 || true; yarn install --immutable || yarn install --frozen-lockfile ;;
+  bun.lockb|bun.lock) bun install --frozen-lockfile ;;
+  package-lock.json) npm ci --no-audit --no-fund --loglevel=error ;;
+  *) npm install --no-audit --no-fund --loglevel=error ;;
+esac
+touch node_modules

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.env
+ops/observability/.env
+reports/*.md
+!reports/README.md

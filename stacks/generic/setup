@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Install dependencies when missing or stale. Idempotent. Fill this in for your toolchain.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+exit 0

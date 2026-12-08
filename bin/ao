@@ -1,0 +1,794 @@
+#!/usr/bin/env python3
+"""ao: agent-ops portfolio CLI. One control plane for every repo the agents work on.
+
+  ao doctor                         check tools, auth, projects, kit drift, labels
+  ao bootstrap PATH [--stack S]     install the agent kit into a local clone (and register it)
+  ao sync [NAME...] [--check]       re-apply the kit to every registered clone (--check: report drift, exit 1)
+  ao labels [NAME...]               create/update the workflow labels on GitHub
+  ao queue [--json]                 the cross-repo work queue, in pick order
+  ao cockpit [--watch S] [--md F]   what's running, what's blocked, what needs you
+  ao new NAME "title" [...]         file an issue (--ready/--now/--plan, --prio, --type, --size)
+  ao dispatch NAME N [--now]        approve an issue for agents (agent:ready, or agent:now)
+  ao launch NAME [N] [--cloud|--bg] start a Claude Code session on the next (or given) item
+  ao loop NAME [--max K] [--docker] work the queue headlessly, one session per item
+  ao routines                       print the setup sheet for the scheduled routines
+  ao telemetry --target T           OpenTelemetry settings for mac | vps | cloud (--apply on mac)
+  ao dashboard [up|down|status|open|logs|smoke]   the Grafana/Prometheus/Loki stack in ops/observability
+  ao report [--out F] [--issue]     weekly portfolio report (markdown, optionally as a GitHub issue)
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import datetime as dt
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+AO_HOME = Path(__file__).resolve().parents[1]
+KIT = AO_HOME / "kit"
+MANAGED_DIR, SEED_DIR, STACKS = KIT / "managed", KIT / "seed", AO_HOME / "stacks"
+sys.path.insert(0, str(MANAGED_DIR / "scripts" / "agent"))
+import agentkit as ak  # noqa: E402
+
+PROJECTS_FILE = Path(os.environ.get("AO_PROJECTS", AO_HOME / "projects.json"))
+LOG_DIR = Path(os.environ.get("AO_LOG_DIR", Path.home() / ".agent-ops" / "logs"))
+KIT_HOOK_MARK = "/.claude/hooks/kit/"
+BLOCK_START, BLOCK_END = "<!-- agent-kit:start", "<!-- agent-kit:end -->"
+ICON = {"fix": "🔧", "now": "⚡", "ready": "✅", "wip": "🏗️", "blocked": "⛔", "review": "👀",
+        "needs-plan": "📝", "proposed": "💡", "human-only": "🙅"}
+
+
+# --------------------------------------------------------------------------- config
+def load_config() -> dict:
+    cfg = ak.read_json(PROJECTS_FILE) or {"projects": []}
+    d = cfg.get("defaults", {})
+    for p in cfg["projects"]:
+        for k, v in d.items():
+            p.setdefault(k, v)
+        p.setdefault("weight", 1)
+        p.setdefault("status", "active")
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    for p in cfg["projects"]:  # don't persist defaults that were filled in
+        for k, v in cfg.get("defaults", {}).items():
+            if p.get(k) == v:
+                p.pop(k, None)
+    PROJECTS_FILE.write_text(json.dumps(cfg, indent=2) + "\n")
+
+
+def projects(cfg: dict, names=None, active_only=True) -> list[dict]:
+    ps = [p for p in cfg["projects"] if not active_only or p["status"] == "active"]
+    if names:
+        ps = [p for p in cfg["projects"] if p["name"] in names]
+        missing = set(names) - {p["name"] for p in ps}
+        if missing:
+            sys.exit(f"ao: unknown project(s): {', '.join(sorted(missing))} (see projects.json)")
+    return ps
+
+
+def project_path(p: dict) -> Path | None:
+    """Local clone: explicit path, a sibling of agent-ops (cloud sessions), or ~/code/<name>."""
+    for c in [p.get("path"), AO_HOME.parent / p["name"], Path.home() / "code" / p["name"]]:
+        if c and (Path(c).expanduser() / ".git").exists():
+            return Path(c).expanduser().resolve()
+    return None
+
+
+def need_path(p: dict) -> Path:
+    path = project_path(p)
+    if not path:
+        sys.exit(f"ao: no local clone of {p['name']}; clone {p['repo']} to ~/code/{p['name']} or set \"path\" in projects.json")
+    return path
+
+
+# --------------------------------------------------------------------------- GitHub fan-out
+def gather(ps: list[dict], with_prs=False) -> tuple[list[dict], dict, list[str]]:
+    """Items for every project (parallel); PR details if asked. Returns (items, prs_by_repo, errors)."""
+    items, prs, errors = [], {}, []
+
+    def one(p):
+        its = ak.fetch_items(p["repo"], float(p["weight"]))
+        for i in its:
+            i["project"] = p["name"]
+        pr_info = []
+        if with_prs:
+            for pr in ak.api_list(f"repos/{p['repo']}/pulls", {"state": "open"}):
+                if not (pr["head"]["ref"].startswith("claude/") or any(lb["name"].startswith("agent:") for lb in pr["labels"])):
+                    continue
+                pr_info.append({"number": pr["number"], "title": pr["title"], "url": pr["html_url"],
+                                "branch": pr["head"]["ref"], "draft": pr.get("draft"), "ci": ak.ci_state(p["repo"], pr["head"]["sha"]),
+                                "idle_h": round(ak.hours_since(pr["updated_at"]), 1)})
+            since = (ak.now_utc() - dt.timedelta(days=7)).isoformat()
+            closed = ak.api("GET", f"repos/{p['repo']}/pulls", params={"state": "closed", "sort": "updated", "direction": "desc", "per_page": 30}) or []
+            merged = [{"number": c["number"], "title": c["title"], "url": c["html_url"], "merged_at": c["merged_at"]}
+                      for c in closed if c.get("merged_at") and c["merged_at"] >= since[:19]]
+            return its, {"open": pr_info, "merged_7d": merged}
+        return its, None
+
+    with cf.ThreadPoolExecutor(max_workers=8) as ex:
+        futs = {ex.submit(one, p): p for p in ps}
+        for f in cf.as_completed(futs):
+            p = futs[f]
+            try:
+                its, pr = f.result()
+                items += its
+                if pr is not None:
+                    prs[p["name"]] = pr
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{p['name']}: {str(e)[:200]}")
+    return items, prs, errors
+
+
+def user_env(name: str) -> str | None:
+    """A variable from this shell, else from the env block of ~/.claude/settings.json."""
+    return os.environ.get(name) or (ak.read_json(Path.home() / ".claude" / "settings.json") or {}).get("env", {}).get(name)
+
+
+def notify(title: str, msg: str, priority="default", click=None) -> None:
+    url = user_env("AGENT_NTFY_URL")
+    if not url:
+        return
+    import urllib.request
+    h = {"Title": title, "Priority": priority, "Tags": "robot"}
+    if click:
+        h["Click"] = click
+    if user_env("AGENT_NTFY_TOKEN"):
+        h["Authorization"] = "Bearer " + user_env("AGENT_NTFY_TOKEN")
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, data=msg.encode()[:3000], headers=h, method="POST"), timeout=8)
+    except Exception as e:  # noqa: BLE001
+        print(f"(ntfy failed: {e})", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------- kit install
+def iter_files(base: Path):
+    for p in sorted(base.rglob("*")):
+        if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc":
+            yield p, p.relative_to(base)
+
+
+def detect_stack(target: Path) -> str:
+    if list(target.glob("hardhat.config.*")):
+        return "hardhat"
+    if (target / "package.json").exists():
+        return "node"
+    if any((target / f).exists() for f in ("pyproject.toml", "requirements.txt", "setup.py")):
+        return "python"
+    return "generic"
+
+
+def merge_settings(cur: dict, *layers: dict) -> dict:
+    out = json.loads(json.dumps(cur))
+    for layer in layers:
+        for k, v in layer.items():
+            if k == "permissions":
+                perms = out.setdefault("permissions", {})
+                for kind, rules in v.items():
+                    if isinstance(rules, list):
+                        lst = perms.setdefault(kind, [])
+                        lst += [r for r in rules if r not in lst]
+                    else:
+                        perms.setdefault(kind, rules)
+            elif k == "hooks":
+                hooks = out.setdefault("hooks", {})
+                for event, groups in v.items():
+                    keep = [g for g in hooks.get(event, [])
+                            if not any(KIT_HOOK_MARK in h.get("command", "") for h in g.get("hooks", []))]
+                    hooks[event] = keep + groups
+            else:
+                out.setdefault(k, v)
+    return out
+
+
+def with_project_attr(settings: dict, name: str) -> dict:
+    """Tag the repo's telemetry: project=<name> in OTEL_RESOURCE_ATTRIBUTES, keeping any other attributes.
+    Claude Code honours this from a repo's .claude/settings.json (exporter settings it ignores there)."""
+    env = settings.setdefault("env", {})
+    rest = [x for x in env.get("OTEL_RESOURCE_ATTRIBUTES", "").split(",") if x and not x.startswith("project=")]
+    env["OTEL_RESOURCE_ATTRIBUTES"] = ",".join([f"project={name}"] + rest)
+    return settings
+
+
+def replace_block(text: str, block: str) -> str:
+    i, j = text.find(BLOCK_START), text.find(BLOCK_END)
+    if i != -1 and j != -1:
+        return text[:i] + block + text[j + len(BLOCK_END):]
+    return text.rstrip() + "\n\n" + block + "\n"
+
+
+def install(target: Path, stack: str, name: str, check=False) -> list[str]:
+    changes: list[str] = []
+
+    def put(rel, content: bytes, mode=None, overwrite=True):
+        dst = target / rel
+        if dst.exists():
+            if not overwrite:
+                return
+            same_mode = mode is None or bool(dst.stat().st_mode & 0o100) == bool(mode & 0o100)
+            if dst.read_bytes() == content and same_mode:
+                return
+        changes.append(str(rel))
+        if not check:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(content)
+            if mode is not None:
+                os.chmod(dst, 0o755 if mode & 0o100 else 0o644)
+
+    managed = []
+    for src, rel in iter_files(MANAGED_DIR):
+        put(rel, src.read_bytes(), src.stat().st_mode)
+        managed.append(str(rel))
+    meta_path = target / ".claude" / "agent-kit.json"
+    old = ak.read_json(meta_path) or {}
+    for rel in sorted(set(old.get("managed", [])) - set(managed)):
+        if (target / rel).exists():
+            changes.append(f"removed {rel}")
+            if not check:
+                (target / rel).unlink()
+    st = STACKS / stack
+    put("scripts/verify", (st / "verify").read_bytes(), 0o755, overwrite=False)
+    put("scripts/agent/setup", (st / "setup").read_bytes(), 0o755, overwrite=False)
+    put(".claude/guard-patterns", (st / "guard-patterns").read_bytes(), overwrite=False)
+    for src, rel in iter_files(SEED_DIR):
+        if str(rel) != "CLAUDE.md":
+            put(rel, src.read_bytes(), overwrite=False)
+    block = (KIT / "claude-block.md").read_text().strip()
+    cm = target / "CLAUDE.md"
+    text = replace_block(cm.read_text(), block) if cm.exists() else \
+        (SEED_DIR / "CLAUDE.md").read_text().replace("{name}", name).replace("{block}", block)
+    put("CLAUDE.md", text.encode())
+    cur = ak.read_json(target / ".claude" / "settings.json") or {}
+    merged = merge_settings(cur, json.loads((KIT / "settings.base.json").read_text()), json.loads((st / "settings.json").read_text()))
+    put(".claude/settings.json", (json.dumps(with_project_attr(merged, name), indent=2) + "\n").encode())
+    gi = target / ".gitignore"
+    lines = gi.read_text().splitlines() if gi.exists() else []
+    add = [ln for ln in (".claude/state/", ".claude/settings.local.json", "__pycache__/") if ln not in lines]
+    if add:
+        put(".gitignore", ("\n".join(lines + ([""] if lines else []) + ["# agent kit (agent-ops)"] + add) + "\n").encode())
+    meta = {"kit_version": ak.KIT_VERSION, "source": "agent-ops", "name": name, "stack": stack, "managed": sorted(managed)}
+    put(".claude/agent-kit.json", (json.dumps(meta, indent=2) + "\n").encode())
+    return changes
+
+
+# --------------------------------------------------------------------------- commands
+def cmd_doctor(a):
+    cfg, ok = load_config(), True
+
+    def line(good, label, detail=""):
+        nonlocal ok
+        ok &= bool(good) or good is None
+        mark = "✅" if good else ("➖" if good is None else "❌")
+        print(f"{mark} {label}{': ' + detail if detail else ''}")
+
+    line(sys.version_info >= (3, 9), "python", sys.version.split()[0])
+    line(shutil.which("git"), "git")
+    gh = shutil.which("gh")
+    authed = gh and subprocess.run(["gh", "auth", "status"], capture_output=True).returncode == 0
+    line(authed or os.environ.get("GH_TOKEN"), "GitHub auth", "gh" if authed else ("GH_TOKEN" if os.environ.get("GH_TOKEN") else "run `gh auth login`"))
+    cl = shutil.which("claude")
+    line(cl or None, "claude CLI", subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip() if cl else "not installed (needed for launch/loop)")
+    line(shutil.which("docker") or None, "docker", "optional: observability stack + sandboxed loop")
+    user_settings = ak.read_json(Path.home() / ".claude" / "settings.json") or {}
+    line(bool(user_settings.get("env", {}).get("CLAUDE_CODE_ENABLE_TELEMETRY")) or None, "telemetry in ~/.claude/settings.json", "see `ao telemetry`")
+    line(bool(user_env("AGENT_NTFY_URL")) or None, "AGENT_NTFY_URL", "phone notifications (hooks, ao loop)")
+    if shutil.which("docker"):
+        up = subprocess.run(compose_cmd() + ["ps", "--status", "running", "-q"], capture_output=True, text=True)
+        line(bool(up.stdout.strip()) or None, "dashboard", "running: ao dashboard open" if up.stdout.strip() else "not running: ao dashboard up")
+        img = subprocess.run(["docker", "image", "inspect", "agent-runner:latest"], capture_output=True).returncode == 0
+        line(img or None, "runner image", "agent-runner:latest" if img else "optional: docker build -t agent-runner ops/runner")
+    print()
+    for p in projects(cfg, active_only=False):
+        path = project_path(p)
+        detail = []
+        if p["status"] != "active":
+            line(None, p["name"], f"status={p['status']}")
+            continue
+        if not path:
+            line(None, p["name"], "no local clone (fine in the cloud; needed for sync/launch/loop)")
+        else:
+            meta = ak.read_json(path / ".claude" / "agent-kit.json")
+            if not meta:
+                line(False, p["name"], f"kit not installed: ao bootstrap {path}")
+                continue
+            drift = install(path, meta.get("stack", "generic"), p["name"], check=True)
+            detail.append(f"kit {meta['kit_version']}" + (f", {len(drift)} file(s) out of date: ao sync {p['name']}" if drift else ", in sync"))
+        try:
+            have = {lb["name"] for lb in ak.api_list(f"repos/{p['repo']}/labels")}
+            missing = [n for n, _, _ in ak.LABELS if n not in have]
+            detail.append(f"labels: {len(missing)} missing (ao labels {p['name']})" if missing else "labels ok")
+            good = not missing and not (path and "out of date" in detail[0])
+        except ak.GitHubError as e:
+            detail.append(f"GitHub: {str(e)[:80]}")
+            good = False
+        line(good, p["name"], "; ".join(detail))
+    sys.exit(0 if ok else 1)
+
+
+def cmd_bootstrap(a):
+    target = Path(a.path).expanduser().resolve()
+    if not (target / ".git").exists():
+        sys.exit(f"ao: {target} is not a git checkout")
+    stack = a.stack or detect_stack(target)
+    name = a.name or target.name
+    changes = install(target, stack, name)
+    print(f"Installed agent kit {ak.KIT_VERSION} ({stack} stack) into {target}: {len(changes)} file(s)")
+    for c in changes:
+        print("  " + c)
+    cfg = load_config()
+    repo = ak.repo_slug(target)
+    if not any(p["repo"] == repo for p in cfg["projects"]):
+        entry = {"name": name, "repo": repo, "stack": stack, "weight": 1, "status": "active"}
+        if target.parent != AO_HOME.parent and target != Path.home() / "code" / name:
+            entry["path"] = str(target)
+        cfg["projects"].append(entry)
+        save_config(cfg)
+        print(f"Registered {name} ({repo}) in {PROJECTS_FILE.name}")
+    if a.labels:
+        print("\n".join(ak.ensure_labels(repo)) or "labels up to date")
+    print(f"""
+Next:
+  cd {target}
+  scripts/verify                 # make sure the seeded checks fit this project
+  edit CLAUDE.md (project part), docs/agents/ROADMAP.md, .claude/guard-patterns
+  git switch -c claude/agent-kit && git add -A && git commit -m "Install agent kit {ak.KIT_VERSION}" && git push -u origin HEAD
+  ao labels {name}               # if you didn't pass --labels""")
+
+
+def cmd_sync(a):
+    cfg, drifted = load_config(), 0
+    for p in projects(cfg, a.names):
+        path = project_path(p)
+        if not path:
+            print(f"– {p['name']}: no local clone, skipped")
+            continue
+        meta = ak.read_json(path / ".claude" / "agent-kit.json") or {}
+        changes = install(path, p.get("stack") or meta.get("stack") or detect_stack(path), p["name"], check=a.check)
+        drifted += bool(changes)
+        verb = "would change" if a.check else "updated"
+        print(f"{'✳️' if changes else '✅'} {p['name']}: " + (f"{verb} {len(changes)} file(s): " + ", ".join(changes) if changes else "in sync"))
+        if changes and not a.check:
+            print(f"   review + commit: cd {path} && git switch -c claude/agent-kit-{ak.KIT_VERSION} && git add -A && git commit -m 'agent kit {ak.KIT_VERSION}'")
+    if a.check and drifted:
+        sys.exit(1)
+
+
+def cmd_labels(a):
+    for p in projects(load_config(), a.names):
+        try:
+            done = ak.ensure_labels(p["repo"])
+            print(f"{p['name']}: " + (", ".join(done) if done else "labels up to date"))
+        except ak.GitHubError as e:
+            print(f"{p['name']}: {e}")
+
+
+def _fmt_item(i: dict, width=70) -> str:
+    kind = "PR" if i["kind"] == "pr" else "#"
+    stale = " ⚠️ stale" if i.get("stale") else ""
+    return f"{ICON.get(i['state'], '·')} {i['state']:<10} p{i['prio']} {i['project'] + ' ' + kind + str(i['number']):<26} {i['title'][:width]}{stale}"
+
+
+def cmd_queue(a):
+    items, _, errors = gather(projects(load_config(), a.project))
+    q = ak.build_queue(items)
+    if a.json:
+        print(json.dumps({"queue": q, "errors": errors}, indent=2))
+        return
+    print(f"Agent queue: {len(q)} item(s), in pick order" if q else "Agent queue: empty. Label issues agent:ready (or `ao dispatch`).")
+    for n, i in enumerate(q, 1):
+        print(f"{n:>3}. " + _fmt_item(i))
+    for e in errors:
+        print(f"  ! {e}")
+
+
+def cockpit_text(cfg, md=False) -> str:
+    ps = projects(cfg)
+    items, prs, errors = gather(ps, with_prs=True)
+    now = dt.datetime.now().strftime("%a %d %b %H:%M")
+    out = [f"# Agent cockpit · {now}" if md else f"══ Agent cockpit · {now} ══", ""]
+    states = ["ready", "now", "wip", "blocked", "review", "fix", "proposed"]
+    hdr = f"{'project':<18}" + "".join(f"{s:>9}" for s in states) + f"{'PR ci ✓/✗/…':>14}{'merged 7d':>11}"
+    rows = []
+    for p in ps:
+        c = {s: sum(1 for i in items if i["project"] == p["name"] and i["state"] == s) for s in states}
+        pr = prs.get(p["name"], {"open": [], "merged_7d": []})
+        ci = [x["ci"] for x in pr["open"]]
+        cis = f"{ci.count('success')}/{ci.count('failure')}/{ci.count('pending') + ci.count('none')}"
+        rows.append((p["name"], c, cis, len(pr["merged_7d"])))
+    if md:
+        out.append("| project | " + " | ".join(states) + " | PR ci ✓/✗/… | merged 7d |")
+        out.append("|---" * (len(states) + 3) + "|")
+        out += [f"| {n} | " + " | ".join(str(c[s]) for s in states) + f" | {cis} | {m} |" for n, c, cis, m in rows]
+    else:
+        out.append(hdr)
+        out += [f"{n:<18}" + "".join(f"{c[s]:>9}" for s in states) + f"{cis:>14}{m:>11}" for n, c, cis, m in rows]
+    needs = [i for i in items if i["state"] in ("blocked", "proposed", "needs-plan") or i.get("stale")]
+    review = [(p, x) for p, v in prs.items() for x in v["open"]]
+    out += ["", "## Needs you" if md else "NEEDS YOU"]
+    if not needs and not review:
+        out.append("  nothing. 🎉")
+    for i in sorted(needs, key=lambda x: (["blocked", "wip", "needs-plan", "proposed"].index(x["state"]) if x["state"] in ("blocked", "wip", "needs-plan", "proposed") else 9, -x["idle_h"])):
+        what = {"blocked": "answer the question", "proposed": "approve (agent:ready) or close", "needs-plan": "waiting for /plan-issue",
+                "wip": "stale: no update in 24h+"}.get(i["state"], "")
+        out.append(f"  {_fmt_item(i, 55)}  → {what} · {i['url']}")
+    for p, x in sorted(review, key=lambda t: -t[1]["idle_h"]):
+        ci = {"success": "✅", "failure": "❌", "pending": "⏳", "none": "·"}[x["ci"]]
+        out.append(f"  👀 review     {p + ' PR' + str(x['number']):<26} {x['title'][:55]}  ci {ci} · idle {x['idle_h']:.0f}h · {x['url']}")
+    q = ak.build_queue(items)
+    out += ["", "## Next up" if md else "NEXT UP"] + ([f"  {n}. " + _fmt_item(i, 60) for n, i in enumerate(q[:7], 1)] or ["  queue empty"])
+    wip = [i for i in items if i["state"] == "wip" and not i.get("stale")]
+    if wip:
+        out += ["", "## In progress" if md else "IN PROGRESS"] + [f"  {_fmt_item(i, 60)} · {i['url']}" for i in wip]
+    merged = [(p, x) for p, v in prs.items() for x in v["merged_7d"]]
+    if merged:
+        out += ["", "## Shipped (7 days)" if md else "SHIPPED (7 days)"] + [f"  ✔ {p} PR{x['number']} {x['title'][:70]}" for p, x in merged]
+    out += [f"  ! {e}" for e in errors]
+    return "\n".join(out)
+
+
+def cmd_cockpit(a):
+    cfg = load_config()
+    while True:
+        text = cockpit_text(cfg, md=bool(a.md))
+        if a.md:
+            Path(a.md).write_text(text + "\n")
+            print(f"wrote {a.md}")
+            return
+        if a.watch:
+            print("\033[2J\033[H", end="")
+        print(text)
+        if not a.watch:
+            return
+        time.sleep(a.watch)
+
+
+def cmd_new(a):
+    p = projects(load_config(), [a.project])[0]
+    labels = [f"prio:{a.prio}", f"type:{a.type}"] + ([f"size:{a.size}"] if a.size else [])
+    labels += ["agent:ready"] if a.ready or a.now else []
+    labels += ["agent:now"] if a.now else []
+    labels += ["agent:needs-plan"] if a.plan else []
+    body = Path(a.body_file).read_text() if a.body_file else (a.body or "")
+    if not body:
+        body = "## Goal\n\n## Acceptance criteria\n- [ ] \n\n## How to verify\n"
+    it = ak.api("POST", f"repos/{p['repo']}/issues", {"title": a.title, "body": body, "labels": labels})
+    print(it["html_url"])
+
+
+def cmd_dispatch(a):
+    p = projects(load_config(), [a.project])[0]
+    ak.add_labels(p["repo"], a.number, ["agent:ready"] + (["agent:now"] if a.now else []))
+    ak.remove_labels(p["repo"], a.number, ["agent:proposed", "agent:blocked"])
+    print(f"{p['name']}#{a.number} → agent:ready{' + agent:now' if a.now else ''}")
+
+
+def _otel_attrs(p: dict, host: str) -> str:
+    return f"project={p['name']},host.kind={host}"
+
+
+def _settings_arg(p: dict, host: str) -> list[str]:
+    """Telemetry labels for a session ao starts. Settings env beats both the process env and the repo's
+    .claude/settings.json, so these go in through --settings."""
+    return ["--settings", json.dumps({"env": {"OTEL_RESOURCE_ATTRIBUTES": _otel_attrs(p, host)}})]
+
+
+def cmd_launch(a):
+    p = projects(load_config(), [a.project])[0]
+    path = need_path(p)
+    prompt = f"/next-task {a.number}" if a.number else "/next-task"
+    host = "mac" if sys.platform == "darwin" else "local"
+    if a.cloud:  # runs in the cloud: labelled there (project from the repo's settings, host.kind=cloud)
+        cmd = ["claude", "--cloud", prompt]
+    elif a.bg:
+        cmd = ["claude", "--bg", *_settings_arg(p, host), prompt]
+    else:
+        cmd = ["claude", *_settings_arg(p, host), prompt]
+    env = dict(os.environ)
+    print(f"$ cd {path} && {' '.join(shlex.quote(c) for c in cmd[:-1])} {json.dumps(prompt)}")
+    if a.print:
+        return
+    if not shutil.which("claude"):
+        sys.exit("ao: claude CLI not found")
+    os.chdir(path)
+    os.execvpe("claude", cmd, env)
+
+
+TELEMETRY_VARS = ("CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_PROTOCOL",
+                  "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+                  "OTEL_METRIC_EXPORT_INTERVAL", "OTEL_LOGS_EXPORT_INTERVAL")
+OBS_NETWORK = "agent-ops_default"  # the network of ops/observability's compose project
+
+
+def secret(name: str, *alts: str) -> str | None:
+    """A token from the environment, or else from the macOS Keychain (service "agent-ops", account NAME):
+      security add-generic-password -U -s agent-ops -a NAME -w"""
+    for n in (name, *alts):
+        if os.environ.get(n):
+            return os.environ[n]
+    if sys.platform == "darwin" and shutil.which("security"):
+        r = subprocess.run(["security", "find-generic-password", "-s", "agent-ops", "-a", name, "-w"], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return None
+
+
+def runner_command(p: dict, n: int, max_turns: int, image: str) -> tuple[list[str], dict]:
+    """`docker run` for one queue item in the sandboxed runner (ops/runner). Values that are secret reach
+    docker through its environment (`-e NAME`), never the command line."""
+    env = dict(os.environ)
+    oauth = secret("CLAUDE_CODE_OAUTH_TOKEN")
+    gh = secret("AGENT_RUNNER_GH_TOKEN", "GH_TOKEN")
+    if not oauth or not gh:
+        sys.exit("ao: the runner needs CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) and AGENT_RUNNER_GH_TOKEN\n"
+                 "    (fine-grained: contents, issues, pull requests read/write on the agent repos), in the environment\n"
+                 "    or, on a Mac, the Keychain: security add-generic-password -U -s agent-ops -a <NAME> -w")
+    env.update(CLAUDE_CODE_OAUTH_TOKEN=oauth, GH_TOKEN=gh, REPO=p["repo"], ITEM=str(n), MAX_TURNS=str(max_turns),
+               OTEL_RESOURCE_ATTRIBUTES=_otel_attrs(p, "runner"))
+    names = ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "REPO", "ITEM", "MAX_TURNS", "OTEL_RESOURCE_ATTRIBUTES"]
+    # Telemetry settings: from this shell, else from ~/.claude/settings.json (where `ao telemetry --apply` puts them).
+    user_env = (ak.read_json(Path.home() / ".claude" / "settings.json") or {}).get("env", {})
+    tele = {k: str(v) for k, v in {**user_env, **os.environ}.items() if k in TELEMETRY_VARS and v}
+    extra_hosts = os.environ.get("EXTRA_ALLOWED_HOSTS", "").split()
+    net: list[str] = []
+    endpoint = tele.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+    host = urllib.parse.urlparse(endpoint).hostname if endpoint else None
+    if host in ("localhost", "127.0.0.1", "::1"):
+        # The collector from ops/observability runs on this machine: join its network and talk to it directly.
+        if subprocess.run(["docker", "network", "inspect", OBS_NETWORK], capture_output=True).returncode == 0:
+            tele["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://otel-collector:4318"
+            net, host = ["--network", OBS_NETWORK], "otel-collector"
+        else:
+            tele, host = {}, None  # no local collector running: no telemetry from the runner
+    if host:
+        extra_hosts.append(host)
+    env.update(tele)
+    names += list(tele)
+    if extra_hosts:
+        env["EXTRA_ALLOWED_HOSTS"] = " ".join(dict.fromkeys(extra_hosts))
+        names.append("EXTRA_ALLOWED_HOSTS")
+    cmd = ["docker", "run", "--rm", "--cap-add=NET_ADMIN", "--cap-add=NET_RAW", *net]
+    for name in names:
+        cmd += ["-e", name]
+    return cmd + [image], env
+
+
+LIMIT_RE = re.compile(r"usage limit|limit reached|rate.?limit|resets? (?:at|in)", re.I)
+
+
+def cmd_loop(a):
+    p = projects(load_config(), [a.project])[0]
+    path = None if a.docker else need_path(p)
+    logdir = LOG_DIR / p["name"]
+    logdir.mkdir(parents=True, exist_ok=True)
+    for k in range(a.max):
+        q = ak.build_queue([dict(i, project=p["name"]) for i in ak.fetch_items(p["repo"], float(p["weight"]))])
+        if not q:
+            print(f"[{p['name']}] queue empty after {k} item(s)")
+            break
+        item = q[0]
+        n = item["number"]
+        log = logdir / f"{dt.datetime.now():%Y%m%d-%H%M%S}-{n}.jsonl"
+        print(f"[{p['name']}] {k + 1}/{a.max}: {item['state']} #{n} {item['title']!r} → {log}")
+        if a.docker:
+            cmd, env = runner_command(p, n, a.max_turns, a.image)
+            cwd = None
+        else:
+            cmd = ["claude", "-p", f"/next-task {n}", *_settings_arg(p, "loop"), "--permission-mode", "acceptEdits",
+                   "--output-format", "stream-json", "--verbose", "--max-turns", str(a.max_turns)]
+            cwd, env = path, dict(os.environ)
+        if a.dry_run:
+            print("  would run: " + " ".join(cmd))
+            break
+        result, tail = {}, []
+        with open(log, "w") as fh:
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in proc.stdout:
+                fh.write(line)
+                tail = (tail + [line])[-40:]
+                if line.startswith("{") and '"type":"result"' in line.replace(" ", ""):
+                    try:
+                        result = json.loads(line)
+                    except ValueError:
+                        pass
+            rc = proc.wait()
+        after = ak.classify(p["repo"], ak.api("GET", f"repos/{p['repo']}/issues/{n}"))
+        summary = (result.get("result") or "").strip()[-600:]
+        cost = result.get("total_cost_usd")
+        print(f"  exit {rc} · now {after['state']} · turns {result.get('num_turns')} · api-equivalent ${cost if cost is not None else '?'}")
+        outcome = {"review": "PR ready for review", "blocked": "blocked: needs your answer", "wip": "did NOT hand off (still wip)"}.get(after["state"], after["state"])
+        notify(f"[{p['name']}] #{n}: {outcome}", summary or "(no summary)", "high" if after["state"] in ("blocked", "wip") else "default", after["url"])
+        if LIMIT_RE.search(summary + "".join(tail)):
+            print("  plan usage limit reached: stopping; rerun after the reset")
+            notify(f"[{p['name']}] loop paused", "Plan usage limit reached; rerun after the reset.", "high")
+            break
+        if rc != 0 or after["state"] == "wip":
+            print("  stopping: the run failed or didn't hand off; see the log")
+            break
+
+
+def cmd_routines(a):
+    cfg = load_config()
+    env = cfg.get("cloud_environment", "agent-portfolio")
+    tz = cfg.get("timezone", "UTC")
+    worker = (AO_HOME / "routines" / "worker.md").read_text()
+    review = (AO_HOME / "routines" / "weekly-review.md").read_text()
+    print(f"# Routine setup sheet ({tz})\nCreate each at claude.ai/code/routines → New routine. Environment: **{env}**.\n")
+    for p in projects(cfg):
+        sched = p.get("worker_schedule")
+        if not sched:
+            continue
+        print(f"## worker · {p['name']}\n- Repository: {p['repo']} (only this one)\n- Schedule (cron, {tz}): `{sched}`")
+        print("- Optional GitHub trigger: Issues → labeled, filter label = `agent:now`; Pull requests → labeled, label = `agent:fix`")
+        print("- Prompt:\n\n" + "\n".join("    " + ln for ln in worker.replace("{repo}", p["repo"]).replace("{name}", p["name"]).splitlines()) + "\n")
+    repos = [cfg.get("control_repo", "")] + [p["repo"] for p in projects(cfg)]
+    print(f"## weekly review\n- Repositories: {', '.join(r for r in repos if r)}\n- Schedule (cron, {tz}): `{cfg.get('review_schedule', '23 16 * * 0')}`")
+    print("- Prompt:\n\n" + "\n".join("    " + ln for ln in review.splitlines()))
+
+
+def telemetry_env(endpoint: str, headers: str | None = None) -> dict:
+    """Exporter settings for ~/.claude/settings.json, a cloud environment or a shell. Labels are not set here:
+    each repo's .claude/settings.json sets project=, ao adds host.kind, and the collector marks cloud sessions."""
+    env = {
+        "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+        "OTEL_METRICS_EXPORTER": "otlp",
+        "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
+        "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "cumulative",
+        "OTEL_METRIC_EXPORT_INTERVAL": "30000",
+        "OTEL_LOGS_EXPORT_INTERVAL": "5000",
+    }
+    if headers:
+        env["OTEL_EXPORTER_OTLP_HEADERS"] = headers
+    return env
+
+
+def cmd_telemetry(a):
+    endpoint = a.endpoint or ("http://localhost:4318" if a.target == "mac" else "https://otel.example.com")
+    headers = f"Authorization=Bearer {os.environ[a.token_env]}" if a.token_env and os.environ.get(a.token_env) else None
+    env = telemetry_env(endpoint, headers if a.target != "cloud" else None)
+    if a.target == "mac" and a.apply:
+        path = Path.home() / ".claude" / "settings.json"
+        cur = ak.read_json(path) or {}
+        cur.setdefault("env", {}).update(env)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            shutil.copy(path, str(path) + ".bak")
+        path.write_text(json.dumps(cur, indent=2) + "\n")
+        print(f"updated {path} (backup at settings.json.bak). New Claude Code sessions will export to {endpoint}.")
+        return
+    if a.target == "cloud":
+        print("# Paste into the cloud environment's Environment variables (claude.ai/code → environment settings):")
+        print("\n".join(f"{k}={v}" for k, v in env.items()))
+        print("\n# Authentication: don't put the token here (env vars are stored in plain text). Add a network secret")
+        print("# for the collector's host instead (header Authorization, prefix Bearer): saving it also allows the host.")
+        print("# Cloud sessions export through the environment's proxy, so the collector must be on public HTTPS (port 443).")
+    elif a.target == "vps":
+        print("\n".join(f"export {k}={json.dumps(v)}" for k, v in env.items()))
+    else:
+        print(json.dumps({"env": env}, indent=2))
+        print("\n# add --apply to merge this into ~/.claude/settings.json")
+
+
+OBS_DIR = AO_HOME / "ops" / "observability"
+
+
+def compose_cmd() -> list[str]:
+    return ["docker", "compose", "--project-directory", str(OBS_DIR), "-f", str(OBS_DIR / "docker-compose.yml")]
+
+
+def dotenv(path: Path) -> dict:
+    out = {}
+    if path.exists():
+        for ln in path.read_text().splitlines():
+            ln = ln.strip()
+            if ln and not ln.startswith("#") and "=" in ln:
+                k, v = ln.split("=", 1)
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def cmd_dashboard(a):
+    """The observability stack in ops/observability (Grafana, Prometheus, Loki, collector, GitHub bridge)."""
+    conf = dotenv(OBS_DIR / ".env")
+    url = conf.get("GRAFANA_URL", "http://localhost:3000")
+    if a.action == "open":
+        print(f"{url}/d/agent-cockpit")
+        opener = "open" if sys.platform == "darwin" else "xdg-open"
+        if shutil.which(opener):
+            subprocess.run([opener, f"{url}/d/agent-cockpit"])
+        return
+    if a.action == "smoke":
+        sys.exit(subprocess.run([sys.executable, str(OBS_DIR / "smoke_test.py"), "--grafana", url,
+                                 "--grafana-password", conf.get("GRAFANA_ADMIN_PASSWORD", "change-me")]).returncode)
+    if a.action in ("down", "status", "logs"):
+        args = {"down": ["down"], "status": ["ps"], "logs": ["logs", "--tail", "50"]}[a.action]
+        sys.exit(subprocess.run(compose_cmd() + args).returncode)
+    if not (OBS_DIR / ".env").exists():
+        sys.exit(f"ao: create {OBS_DIR / '.env'} first: ops/mac/setup.sh does it, or copy .env.example and fill it in")
+    env = dict(os.environ)
+    # The bridge reads issues and PRs. Prefer a read-only token; fall back to your gh login.
+    token = conf.get("GH_TOKEN") or secret("AGENT_DASHBOARD_GH_TOKEN")
+    if not token and shutil.which("gh"):
+        token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True).stdout.strip()
+        if token:
+            print("ao: the bridge uses your gh login token (store a read-only one as AGENT_DASHBOARD_GH_TOKEN to narrow it)")
+    if token:
+        env["GH_TOKEN"] = token
+    if not conf.get("NTFY_URL") and user_env("AGENT_NTFY_URL"):
+        env["NTFY_URL"] = user_env("AGENT_NTFY_URL")
+    rc = subprocess.run(compose_cmd() + ["up", "-d"], env=env).returncode
+    if rc == 0:
+        print(f"dashboard: {url}/d/agent-cockpit  (user {conf.get('GRAFANA_ADMIN_USER', 'admin')}; password in {OBS_DIR / '.env'})")
+    sys.exit(rc)
+
+
+def cmd_report(a):
+    cfg = load_config()
+    week = dt.date.today().isocalendar()
+    text = cockpit_text(cfg, md=True).replace("# Agent cockpit", f"# Weekly agent review {week[0]}-W{week[1]:02d} ·", 1)
+    if a.extra:
+        text += "\n\n" + Path(a.extra).read_text()
+    if a.out:
+        Path(a.out).write_text(text + "\n")
+        print(f"wrote {a.out}")
+    if a.issue:
+        repo = cfg.get("control_repo") or projects(cfg)[0]["repo"]
+        try:
+            ak.ensure_labels(repo, [("report", "1d76db", "Automated portfolio report")])
+        except ak.GitHubError:
+            pass
+        for old in ak.api_list(f"repos/{repo}/issues", {"state": "open", "labels": "report"}):
+            ak.api("PATCH", f"repos/{repo}/issues/{old['number']}", {"state": "closed", "state_reason": "completed"})
+        it = ak.api("POST", f"repos/{repo}/issues", {"title": f"Weekly agent review {week[0]}-W{week[1]:02d}", "body": text, "labels": ["report"]})
+        print(it["html_url"])
+    if not a.out and not a.issue:
+        print(text)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="ao", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    sp.add_parser("doctor").set_defaults(fn=cmd_doctor)
+    s = sp.add_parser("bootstrap"); s.add_argument("path"); s.add_argument("--stack", choices=sorted(x.name for x in STACKS.iterdir()))
+    s.add_argument("--name"); s.add_argument("--labels", action="store_true"); s.set_defaults(fn=cmd_bootstrap)
+    s = sp.add_parser("sync"); s.add_argument("names", nargs="*"); s.add_argument("--check", action="store_true"); s.set_defaults(fn=cmd_sync)
+    s = sp.add_parser("labels"); s.add_argument("names", nargs="*"); s.set_defaults(fn=cmd_labels)
+    s = sp.add_parser("queue"); s.add_argument("--json", action="store_true"); s.add_argument("--project", action="append"); s.set_defaults(fn=cmd_queue)
+    s = sp.add_parser("cockpit"); s.add_argument("--watch", type=int, default=0); s.add_argument("--md"); s.set_defaults(fn=cmd_cockpit)
+    s = sp.add_parser("new"); s.add_argument("project"); s.add_argument("title"); s.add_argument("--body"); s.add_argument("--body-file")
+    s.add_argument("--ready", action="store_true"); s.add_argument("--now", action="store_true"); s.add_argument("--plan", action="store_true")
+    s.add_argument("--prio", default="p2", choices=["p0", "p1", "p2", "p3"]); s.add_argument("--type", default="feature",
+                   choices=["feature", "bug", "chore", "docs", "research"]); s.add_argument("--size", choices=["s", "m", "l"]); s.set_defaults(fn=cmd_new)
+    s = sp.add_parser("dispatch"); s.add_argument("project"); s.add_argument("number", type=int); s.add_argument("--now", action="store_true"); s.set_defaults(fn=cmd_dispatch)
+    s = sp.add_parser("launch"); s.add_argument("project"); s.add_argument("number", nargs="?", type=int)
+    g = s.add_mutually_exclusive_group(); g.add_argument("--cloud", action="store_true"); g.add_argument("--bg", action="store_true")
+    s.add_argument("--print", action="store_true", help="only print the command"); s.set_defaults(fn=cmd_launch)
+    s = sp.add_parser("loop"); s.add_argument("project"); s.add_argument("--max", type=int, default=3); s.add_argument("--max-turns", type=int, default=150)
+    s.add_argument("--docker", action="store_true"); s.add_argument("--image", default="agent-runner:latest"); s.add_argument("--dry-run", action="store_true"); s.set_defaults(fn=cmd_loop)
+    sp.add_parser("routines").set_defaults(fn=cmd_routines)
+    s = sp.add_parser("telemetry"); s.add_argument("--target", choices=["mac", "vps", "cloud"], default="mac"); s.add_argument("--endpoint")
+    s.add_argument("--token-env", help="name of an env var holding the collector token"); s.add_argument("--apply", action="store_true"); s.set_defaults(fn=cmd_telemetry)
+    s = sp.add_parser("dashboard"); s.add_argument("action", nargs="?", default="up", choices=["up", "down", "status", "open", "logs", "smoke"])
+    s.set_defaults(fn=cmd_dashboard)
+    s = sp.add_parser("report"); s.add_argument("--out"); s.add_argument("--issue", action="store_true"); s.add_argument("--extra"); s.set_defaults(fn=cmd_report)
+    a = p.parse_args()
+    try:
+        a.fn(a)
+    except ak.GitHubError as e:
+        sys.exit(f"ao: GitHub: {e}")
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

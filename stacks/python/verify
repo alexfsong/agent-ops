@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# This project's definition of "works". Agents run it before every PR, and CI runs it on every PR.
+# Humans own this file (the agent guard blocks edits to it). Extend it as the project grows.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/agent/setup
+if command -v uv >/dev/null 2>&1 && [ -f uv.lock ]; then py="uv run python"; else py=".venv/bin/python"; fi
+if $py -m ruff --version >/dev/null 2>&1; then echo "== ruff"; $py -m ruff check .; fi
+if $py -m mypy --version >/dev/null 2>&1 && grep -qs "\[tool.mypy\]" pyproject.toml; then echo "== mypy"; $py -m mypy .; fi
+if ls tests test 2>/dev/null | grep -q . || compgen -G "test_*.py" >/dev/null; then
+  echo "== pytest"; $py -m pytest -q
+fi
+echo "== secret scan"
+python3 scripts/agent/secret-scan
+python3 scripts/agent/agentkit.py stamp >/dev/null 2>&1 || true
+echo "verify: OK"
