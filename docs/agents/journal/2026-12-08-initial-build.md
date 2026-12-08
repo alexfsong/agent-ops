@@ -16,5 +16,7 @@ dashboards and alerts.
   host is allowed (a network secret does that).
 - This sandbox's egress allows Ubuntu mirrors but not Debian's: the runner image is Ubuntu-based.
 
-**Open**
-- news-aggregator and Montessori need a decision before they get the kit (see PROGRESS).
+**Later the same day**
+- Kit 1.1.0 adds per-project options: `session_start: quiet` and `allow_default_push`.
+- news-aggregator and montessori got the kit on `claude/agent-kit` branches. The worry that the guard would
+  break the digest routine was wrong: its push happens inside the CLI, where the guard doesn't look.
