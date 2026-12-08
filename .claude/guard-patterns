@@ -1,0 +1,9 @@
+# Repo-specific guard rules, one Python regex per line, optional " ## reason".
+# Checked against every Bash command an agent runs (after heredoc bodies are stripped).
+\bao\s+(?:loop|launch|dispatch|labels|new)\b ## Starts sessions or changes GitHub: a human runs this.
+\bao\s+report\b.*--issue ## Posts to GitHub: a human runs this.
+\bao\s+telemetry\b.*--apply ## Changes ~/.claude/settings.json: a human runs this.
+\bao\s+(?:bootstrap|sync)\b(?!.*--check) ## Writes into other projects: a human runs this (ao sync --check is fine).
+\bao\s+dashboard\s+(?:up|down)\b ## Starts/stops the dashboard: a human runs this.
+(?:^|/|\s)setup\.sh\b ## Changes your Mac's settings: a human runs it.
+\bsecurity\s+(?:find|add|delete)-generic-password\b ## Keychain access is for humans.

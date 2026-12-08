@@ -1,0 +1,34 @@
+# Runs the repo's own definition of "works" (scripts/verify) on every PR and push to the default branch.
+# Managed by agent-ops: edit the template there, then `ao sync`.
+name: agent-verify
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agent-verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        if: hashFiles('package.json') != ''
+        with:
+          node-version: 22
+          cache: ${{ hashFiles('package-lock.json') != '' && 'npm' || '' }}
+      - uses: actions/setup-python@v5
+        if: hashFiles('pyproject.toml', 'requirements*.txt') != ''
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+        if: hashFiles('uv.lock') != ''
+      - name: Install dependencies
+        run: if [ -x scripts/agent/setup ]; then scripts/agent/setup; fi
+      - name: Verify
+        run: scripts/verify

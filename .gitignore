@@ -4,3 +4,7 @@ __pycache__/
 ops/observability/.env
 reports/*.md
 !reports/README.md
+
+# agent kit (agent-ops)
+.claude/state/
+.claude/settings.local.json

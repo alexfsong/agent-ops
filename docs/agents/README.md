@@ -1,0 +1,72 @@
+# How agents work in this repo
+
+This file is managed by [agent-ops](https://github.com/alexfsong/agent-ops). Edit it there, then run `ao sync`.
+
+Autonomous Claude Code sessions work on this repo alongside humans. GitHub issues are the work queue, labels are the state machine, and `docs/agents/` is the project's memory.
+
+## The loop
+
+```mermaid
+flowchart LR
+  idea[Idea / bug] -->|human or /groom| proposed[agent:proposed]
+  proposed -->|human approves| ready[agent:ready]
+  idea -->|human writes issue| ready
+  ready -->|optional| plan[agent:needs-plan] -->|/plan-issue posts plan; human approves| ready
+  ready -->|agent claims| wip[agent:wip]
+  wip -->|question| blocked[agent:blocked] -->|human answers + agent:ready| ready
+  wip -->|PR opened| review[agent:review]
+  review -->|human requests changes + agent:fix on PR| fix[agent:fix] -->|agent addresses| review
+  review -->|human merges| done((done))
+```
+
+Humans decide **what** gets worked on (`agent:ready`) and **what ships** (merging). Agents do everything in between, and stop to ask when they need to.
+
+## Labels
+
+| Label | Meaning | Who sets it |
+|---|---|---|
+| `agent:ready` | Approved; an agent may pick it up | human |
+| `agent:now` | Dispatch immediately. It jumps the queue, and can fire a routine | human |
+| `agent:needs-plan` | Post a plan for approval before building | human |
+| `agent:wip` | Claimed by an agent session | agent (`gh-agent claim`) |
+| `agent:blocked` | The agent asked a question in the comments | agent (`gh-agent block`) |
+| `agent:review` | PR open, waiting for human review | agent (`gh-agent pr`) |
+| `agent:fix` | On a PR: changes requested, agent should address them | human |
+| `agent:proposed` | Agent-suggested issue; a human decides | agent (`/groom`) |
+| `human-only` | Agents must not touch it | human |
+| `prio:p0`–`prio:p3`, `size:s/m/l`, `type:*` | Ordering and triage | either |
+
+Queue order: `agent:fix` PRs first, then `agent:now`, then `agent:ready`. Within each group, higher priority goes first, then the oldest.
+
+## Commands
+
+| What | How |
+|---|---|
+| Work the next item | `/next-task` (or `/next-task 12`) |
+| Plan an issue | `/plan-issue 12` |
+| Groom the backlog | `/groom` |
+| End a session cleanly | `/wrap-up` |
+| See the queue | `scripts/agent/gh-agent queue` |
+| Verify | `scripts/verify` (CI runs the same script) |
+
+`scripts/agent/gh-agent` talks to GitHub over REST. It's required in cloud sessions, where `gh issue` and `gh pr` don't work.
+
+## Memory
+
+| File | Purpose | Updated |
+|---|---|---|
+| `docs/agents/ROADMAP.md` | Goals and milestones | humans; agents propose changes in PRs |
+| `docs/agents/PROGRESS.md` | Current state, next up, gotchas | every session |
+| `docs/agents/DECISIONS.md` | Why things are the way they are | when a design choice is made |
+| `docs/agents/journal/` | One entry per work session | every session |
+
+## Guardrails
+
+- Agents push only `claude/…` branches and open PRs. They never push to the default branch, force-push or merge.
+- A PreToolUse hook (`.claude/hooks/kit/guard.py`) blocks:
+  - secret access, deploys and publishing;
+  - pushes to protected branches;
+  - edits to guardrail files;
+  - this repo's own patterns in `.claude/guard-patterns`.
+- A Stop hook won't let a session that claimed an item end until it hands off: a PR, a question, or a release. Before that, it runs `scripts/verify` if the code changed since the last pass.
+- Humans can disable the guard for a session with `AGENT_KIT_GUARD=off`, or allow edits to guardrail files with `AGENT_KIT_SELF_EDIT=1`.

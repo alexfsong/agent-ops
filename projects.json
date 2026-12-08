@@ -16,6 +16,11 @@
       "weight": 2,
       "worker_schedule": "17 9 * * 1,4",
       "notes": "TERAO play-money coin + Governor on Base Sepolia. Agents never deploy or touch the network."
+    },
+    {
+      "name": "agent-ops",
+      "repo": "alexfsong/agent-ops",
+      "stack": "generic"
     }
   ]
 }

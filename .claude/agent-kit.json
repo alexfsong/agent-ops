@@ -1,0 +1,25 @@
+{
+  "kit_version": "1.0.0",
+  "source": "agent-ops",
+  "name": "agent-ops",
+  "stack": "generic",
+  "managed": [
+    ".claude/agents/reviewer.md",
+    ".claude/agents/verifier.md",
+    ".claude/hooks/kit/_lib.py",
+    ".claude/hooks/kit/guard.py",
+    ".claude/hooks/kit/notify.py",
+    ".claude/hooks/kit/session_start.py",
+    ".claude/hooks/kit/stop_gate.py",
+    ".claude/skills/groom/SKILL.md",
+    ".claude/skills/next-task/SKILL.md",
+    ".claude/skills/plan-issue/SKILL.md",
+    ".claude/skills/wrap-up/SKILL.md",
+    ".github/ISSUE_TEMPLATE/agent-task.yml",
+    ".github/workflows/agent-verify.yml",
+    "docs/agents/README.md",
+    "scripts/agent/agentkit.py",
+    "scripts/agent/gh-agent",
+    "scripts/agent/secret-scan"
+  ]
+}
