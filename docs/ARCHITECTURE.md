@@ -1,7 +1,9 @@
 # Architecture
 
 Four parts, each usable on its own: the **kit** that makes a repo agent-ready, the **queue** that says
-what to work on, the **hosts** that run sessions, and the **observability** that tells you what happened.
+what to work on, the **hosts** that run sessions, and the **views** that tell you what's going on. The default
+setup runs agents in the cloud and needs nothing running on the Mac. Docker is optional: the Grafana stack and
+the sandboxed runner.
 Why each choice was made is in [docs/agents/DECISIONS.md](agents/DECISIONS.md).
 
 ## 1. The kit (per repo)
@@ -11,7 +13,7 @@ Why each choice was made is in [docs/agents/DECISIONS.md](agents/DECISIONS.md).
 
 | Kind | Files | On sync |
 |---|---|---|
-| managed | `.claude/hooks/kit/*`, `.claude/skills/*`, `.claude/agents/*`, `scripts/agent/{agentkit.py,gh-agent,secret-scan}`, `docs/agents/README.md`, `.github/workflows/agent-verify.yml`, issue template | overwritten |
+| managed | `.claude/hooks/kit/*`, `.claude/skills/*`, `.claude/agents/*`, `scripts/agent/{agentkit.py,gh-agent,agent-events,secret-scan}`, `docs/agents/README.md`, `.github/workflows/{agent-verify,agent-events}.yml`, issue template | overwritten |
 | seeded | `scripts/verify`, `scripts/agent/setup`, `.claude/guard-patterns`, `docs/agents/{PROGRESS,DECISIONS,ROADMAP}.md`, PR template | written once, then the project owns them |
 | merged | `.claude/settings.json` (permissions are unioned, kit hooks replaced, `OTEL_RESOURCE_ATTRIBUTES=project=<name>` set), the `CLAUDE.md` block between `agent-kit:start/end`, `.gitignore` lines | updated in place |
 
@@ -67,13 +69,43 @@ carry a session link, so you can jump from an issue to the session that worked o
 
 | Host | Started by | Permissions | Labelled |
 |---|---|---|---|
-| Cloud routine | schedule or GitHub label trigger (claude.ai/code/routines) | cloud sandbox; pushes only to `claude/*` | `host.kind=cloud` |
-| Cloud on demand | `ao launch P N --cloud` | same | `cloud` |
+| Cloud routine | schedule (claude.ai/code/routines), or one tap: `agent:now` → `agent-events` → the routine's API trigger | cloud sandbox; pushes only to `claude/*` | `host.kind=cloud` |
+| Cloud, many at once | `/fleet run` in a session on agent-ops (session tools), or `ao fleet --run` (`claude --cloud` per item) | same | `cloud` |
+| Cloud on demand | `ao launch P N --cloud`, or a session started in the Claude app | same | `cloud` |
 | Mac, interactive | `ao launch P [N]` or plain `claude` | your usual prompts | `local` |
 | Mac, headless | `ao loop P` | `acceptEdits` + the guard hook | `loop` |
 | Firewalled runner | `ao loop P --docker` | `bypassPermissions`, but only inside a container with default-deny egress, no capabilities and no sudo | `runner` |
 
-## 4. Observability
+## 4. Views: what's going on
+
+```mermaid
+flowchart LR
+  s[cloud sessions] -- "gh-agent: labels + comments with a session link" --> gh[(GitHub)]
+  gh -- "label / CI events" --> ev[agent-events workflow on GitHub's runners]
+  ev -- push with Session / GitHub buttons --> ntfy([ntfy → phone])
+  ev -- "agent:now / agent:fix → API trigger" --> r[worker routine] --> s
+  gh -- "ao cockpit --json: items + session links" --> fleet[/fleet session/]
+  fleet -- "list / create / message sessions" --> s
+  app([Claude app · claude.ai/code · desktop]) <-- "watch, answer, steer" --> s
+```
+
+- **Sessions are the unit you watch.** Every agent is a cloud session in the Claude app, where you see its
+  transcript live and reply to it.
+- **The trail on each item:** `gh-agent` signs every comment with the session's link. `agentkit.agent_trail` reads the
+  newest link and the open question back. `ao cockpit` (and `--json`) shows them, so you can go from an issue to
+  the session that's working on it.
+- **Pushes:** `.github/workflows/agent-events.yml` runs on `issues`/`pull_request_target` label events and on
+  failed `agent-verify` runs for `claude/*` branches. A job runs only for the labels that matter; skipped jobs
+  cost no Actions minutes. It sends ntfy pushes with buttons to the session and the issue or PR. For blocked
+  items, the push includes the question.
+- **One-tap dispatch:** the same workflow posts to the worker routine's `/fire` endpoint when an issue gets
+  `agent:now` (or a PR `agent:fix`). The payload carries the item number. The worker prompt treats it as data,
+  checks the item's labels, and runs `/next-task <n>`.
+- **`/fleet`** (agent-ops only) combines GitHub (`ao cockpit --json`, `ao fleet --json`) with the session tools
+  of a cloud session (`list_sessions`, `create_session`, `send_message`…). It starts, watches and steers agents
+  from one conversation, and approvals stay with you.
+
+## 5. Observability (optional, Docker)
 
 ```mermaid
 flowchart LR

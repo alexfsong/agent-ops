@@ -1,29 +1,38 @@
 # Progress
 
 ## State (2026-12-08)
-- Kit 1.0.0 built; installed in dst-syndicate (branch `claude/agent-kit`) and in agent-ops itself.
-- `ao` CLI complete; observability stack smoke test passes end to end; runner image builds and its firewall
-  and privilege drop are tested; Mac setup script tested with stand-ins.
+- **Cloud-first** (branch `claude/cloud-first`, kit 1.2.0). Agents run as cloud sessions; nothing heavy runs on
+  the Mac (8 GB). You watch and answer agents in the Claude app. `/fleet` in a session on agent-ops starts and
+  steers many of them. The `agent-events` workflow in each repo pushes to ntfy and fires the worker routine on
+  `agent:now`.
+- `ao cockpit` shows each item's agent session link (`--json` for `/fleet`). `ao fleet` plans and starts
+  agents within `fleet` limits. `ao secrets` sets the Actions secrets. `ao links` gives GitHub searches for the
+  phone.
+- `ops/mac/setup.sh` is light by default. `--with-docker` adds the Grafana stack and the runner. Both still
+  work and are tested.
 - Telemetry labels: each repo's `.claude/settings.json` sets `project=`; `ao` adds `host.kind` via `--settings`;
   the collector marks sessions with `ccr.session.id` as cloud.
 
 ## Projects
-- dst-syndicate: kit 1.1.0 on branch `claude/agent-kit` (not merged yet). Worker routine Mon/Thu.
-- news-aggregator: kit 1.1.0 on `claude/agent-kit` (not merged). `allow_default_push: digests/**, state/**`.
-  Its digest routine pushes from inside the CLI (the guard never sees it), so the kit doesn't change it.
-  Worker routine Tue/Fri in Default (no Resend key there, so issue work can't send email).
-- montessori: kit 1.1.0 on `claude/agent-kit` (not merged). `session_start: quiet` keeps lessons free of
-  queue context. No worker schedule: agents only take issues you file.
-- agent-ops: on its own kit; pushed to GitHub.
-- Soma: empty on GitHub; bootstrap when it has code.
+- dst-syndicate, news-aggregator, montessori: kit 1.1.0 merged; 1.2.0 on `claude/agent-kit-1.2.0` (not merged).
+- news-aggregator: `allow_default_push: digests/**, state/**`. Its digest routine pushes from inside the CLI (the
+  guard never sees it). Worker routine Tue/Fri in Default (no Resend key there, so issue work can't send email).
+- montessori: `session_start: quiet`. No worker schedule: agents only take issues you file or `/fleet run`.
+- agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 
 ## Next up
-- Merge `claude/agent-kit` in dst-syndicate, news-aggregator and montessori.
-- Create the routines (`ao routines` prints the sheet). Routines use Default unless a project names its own
-  environment in projects.json.
+- Merge `claude/cloud-first` here, then each project's `claude/agent-kit-1.2.0`.
+- On the Mac: `ops/mac/setup.sh` again (it offers to turn off telemetry pointing at a local dashboard, and runs
+  `ao secrets`). Then `ao secrets --check`.
+- Create the worker routines (`ao routines`). Optionally add an API trigger and run `ao secrets <p> --routine`.
+- First live run of `/fleet run` (not yet exercised against real sessions: it needs a person's go-ahead to spend quota).
 
 ## Gotchas
 - `gh issue`/`gh pr` (GraphQL) fail in cloud sessions: everything goes through `gh api` (REST).
+- Routine GitHub *issue* triggers can't filter by label (only PR triggers have filters): use the API trigger
+  through `agent-events` for `agent:now`.
+- Session links in gh-agent footers sit inside `_italics_`: session ids are `session_[A-Za-z0-9]+`, so never let
+  the pattern swallow `_`.
 - Claude Code ignores OTel *exporter* variables in repo settings, but honours `OTEL_RESOURCE_ATTRIBUTES` there.
   Settings env beats the process env, so labels for sessions `ao` starts go through `--settings`.
 - The collector (0.166) always adds unit suffixes to metric names: dashboards match `claude_code_<name>.*`.

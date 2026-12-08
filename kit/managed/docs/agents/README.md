@@ -60,6 +60,18 @@ Queue order: `agent:fix` PRs first, then `agent:now`, then `agent:ready`. Within
 | `docs/agents/DECISIONS.md` | Why things are the way they are | when a design choice is made |
 | `docs/agents/journal/` | One entry per work session | every session |
 
+## From your phone
+
+- **Watch and answer agents** in the Claude app (Code tab). Every agent is a cloud session there. Questions also
+  land on the issue (`agent:blocked`).
+- **Pushes:** `.github/workflows/agent-events.yml` runs `scripts/agent/agent-events` on GitHub's runners. It sends an
+  ntfy push when an agent starts, asks a question (with a button to its session), opens a PR, proposes an issue,
+  or fails CI on a `claude/` branch. It needs the repo secret `AGENT_NTFY_URL`.
+- **One-tap dispatch:** labeling an issue `agent:now` (or a PR `agent:fix`) fires this repo's worker routine
+  through its API trigger. It needs the secrets `AGENT_ROUTINE_FIRE_URL` and `AGENT_ROUTINE_TOKEN`.
+  Without them the item waits for the next scheduled run.
+- Set the secrets from agent-ops with `ao secrets`. To start agents in bulk, use `/fleet` in a session on agent-ops.
+
 ## Guardrails
 
 - Agents push only `claude/…` branches and open PRs. They never push to the default branch, force-push or merge.

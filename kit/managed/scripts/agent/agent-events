@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""agent-events: phone pushes and one-tap dispatch for the agent queue, run on GitHub's runners by
+.github/workflows/agent-events.yml, so nothing has to run on your computer.
+
+From the GitHub event ($GITHUB_EVENT_NAME, $GITHUB_EVENT_PATH) it
+- pushes to your phone through ntfy (secret AGENT_NTFY_URL, optional AGENT_NTFY_TOKEN):
+    issue or PR labeled agent:blocked   ⛔ needs your answer (high), with the question and a button to the agent's session
+    PR labeled agent:review             👀 PR ready for review
+    agent-verify failed on claude/*     ❌ CI failing on an agent branch (high)
+    issue labeled agent:proposed        💡 an agent proposed an issue (low)
+    labeled agent:wip                   🏗️ an agent started (silent)
+- starts the repo's worker routine (secrets AGENT_ROUTINE_FIRE_URL + AGENT_ROUTINE_TOKEN) when you label an
+  issue agent:now or a PR agent:fix: one tap in the GitHub app starts a cloud agent on that item.
+A missing secret switches that part off. Set them with `ao secrets` (agent-ops). Managed by agent-ops: `ao sync` overwrites it.
+
+  agent-events [--dry-run]     --dry-run prints what it would send instead of sending it
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agentkit as ak  # noqa: E402
+
+ROUTINE_HEADERS = {"anthropic-beta": "experimental-cc-routine-2026-04-01", "anthropic-version": "2023-06-01",
+                   "Content-Type": "application/json"}
+PUSHES = {  # label -> (what, priority, ntfy tags, for issues, for PRs)
+    "agent:blocked": ("⛔ needs your answer", "high", "no_entry", True, True),
+    "agent:review": ("👀 PR ready for review", "default", "eyes", False, True),
+    "agent:proposed": ("💡 agent proposed an issue", "low", "bulb", True, False),
+    "agent:wip": ("🏗️ agent started", "min", "construction", True, True),
+}
+
+
+def decide(name: str, ev: dict, repo: str) -> dict | None:
+    """What a GitHub event means for the phone: {"push": {...}} or {"fire": {...}}, or None to do nothing."""
+    proj = repo.split("/")[-1]
+    if name == "workflow_run":
+        wr = ev.get("workflow_run") or {}
+        branch = wr.get("head_branch") or ""
+        if wr.get("conclusion") != "failure" or not branch.startswith("claude/"):
+            return None
+        prs = wr.get("pull_requests") or []
+        n = prs[0]["number"] if prs else None
+        return {"push": {"title": f"{proj}{f' PR{n}' if n else ''} ❌ CI failing", "message": f"{wr.get('name') or 'CI'} failed on {branch}",
+                         "priority": "high", "tags": "x", "url": f"https://github.com/{repo}/pull/{n}" if n else wr.get("html_url", ""),
+                         "number": n, "trail": bool(n)}}
+    if name not in ("issues", "pull_request_target", "pull_request") or ev.get("action") != "labeled":
+        return None
+    label = (ev.get("label") or {}).get("name", "")
+    obj = ev.get("pull_request") or ev.get("issue") or {}
+    is_pr = "pull_request" in ev or "pull_request" in obj
+    n, title, url = obj.get("number"), obj.get("title", ""), obj.get("html_url", "")
+    if (label == "agent:now" and not is_pr) or (label == "agent:fix" and is_pr):
+        head = ((obj.get("head") or {}).get("repo") or {}).get("full_name")
+        if is_pr and head and head != repo:
+            return None  # never start an agent on a fork's PR
+        return {"fire": {"number": n, "kind": "PR" if is_pr else "issue", "label": label, "title": title, "url": url}}
+    p = PUSHES.get(label)
+    if not p or not (p[4] if is_pr else p[3]):
+        return None
+    return {"push": {"title": f"{proj} {'PR' if is_pr else '#'}{n} {p[0]}", "message": title, "priority": p[1], "tags": p[2],
+                     "url": url, "number": n, "trail": label != "agent:proposed", "body": obj.get("body") or "", "label": label}}
+
+
+def enrich(push: dict, repo: str) -> dict:
+    """Add the agent's session (and, when blocked, its question) from the item's comments."""
+    if not push.get("trail") or not push.get("number"):
+        return push
+    try:
+        t = ak.agent_trail(repo, push["number"], push.get("body", ""))
+    except ak.GitHubError as e:
+        print(f"agent-events: couldn't read #{push['number']}: {e}", file=sys.stderr)
+        return push
+    if t["session_url"]:
+        push["session_url"] = t["session_url"]
+    if push.get("label") == "agent:blocked" and t["question"]:
+        push["message"] = f"{push['message']}\n\n{t['question'][:900]}"
+    return push
+
+
+def ntfy_request(push: dict, url: str, token: str = "") -> urllib.request.Request:
+    title = push["title"]
+    try:
+        title.encode("latin-1")
+    except UnicodeEncodeError:  # HTTP headers are latin-1: ntfy accepts RFC 2047 for anything else
+        title = "=?UTF-8?B?" + base64.b64encode(title.encode()).decode() + "?="
+    headers = {"Title": title, "Priority": push["priority"], "Tags": push["tags"]}
+    session, link = push.get("session_url", ""), push.get("url", "")
+    click = push.get("click") or (session if push.get("label") == "agent:blocked" and session else link or session)
+    if click:
+        headers["Click"] = click
+    actions = ([f"view, Session, {session}"] if session else []) + ([f"view, GitHub, {link}"] if link else [])
+    if actions:
+        headers["Actions"] = "; ".join(actions)
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return urllib.request.Request(url, data=push["message"].encode()[:4000], headers=headers, method="POST")
+
+
+def fire_request(fire: dict, repo: str, url: str, token: str) -> urllib.request.Request:
+    text = (f"agent-ops dispatch: {fire['kind']} {fire['number']} in {repo} was labeled {fire['label']}.\n"
+            f"item: {fire['number']}\ntitle: {fire['title']}\nurl: {fire['url']}")
+    return urllib.request.Request(url, data=json.dumps({"text": text}).encode(), method="POST",
+                                  headers={**ROUTINE_HEADERS, "Authorization": f"Bearer {token}"})
+
+
+def send(req: urllib.request.Request, dry: bool) -> dict:
+    if dry:
+        shown = {k: ("Bearer ***" if k == "Authorization" else v) for k, v in req.header_items()}
+        print(json.dumps({"POST": req.full_url, "headers": shown, "body": req.data.decode()}, indent=1, ensure_ascii=False))
+        return {}
+    with urllib.request.urlopen(req, timeout=20) as r:
+        raw = r.read()
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+
+
+def main(argv: list[str]) -> int:
+    dry = "--dry-run" in argv
+    name, path, repo = os.environ.get("GITHUB_EVENT_NAME", ""), os.environ.get("GITHUB_EVENT_PATH", ""), os.environ.get("GITHUB_REPOSITORY", "")
+    if not (name and path and repo):
+        print("agent-events: run by GitHub Actions (needs GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_REPOSITORY)", file=sys.stderr)
+        return 2
+    d = decide(name, json.loads(Path(path).read_text()), repo)
+    if not d:
+        print("agent-events: nothing to do for this event")
+        return 0
+    ntfy_url, ntfy_token = os.environ.get("AGENT_NTFY_URL", ""), os.environ.get("AGENT_NTFY_TOKEN", "")
+    rc = 0
+    push = d.get("push")
+    if "fire" in d:
+        f = d["fire"]
+        url, token = os.environ.get("AGENT_ROUTINE_FIRE_URL", ""), os.environ.get("AGENT_ROUTINE_TOKEN", "")
+        if not (url and token):
+            print(f"agent-events: one-tap dispatch is off for {repo} (no AGENT_ROUTINE_FIRE_URL/AGENT_ROUTINE_TOKEN; "
+                  "see `ao secrets NAME --routine`). The item waits for the next scheduled run.")
+            return 0
+        try:
+            resp = send(fire_request(f, repo, url, token), dry)
+            session = resp.get("claude_code_session_url", "")
+            print(f"agent-events: started the worker routine for {f['kind']} {f['number']}" + (f": {session}" if session else ""))
+            push = {"title": f"{repo.split('/')[-1]} {'PR' if f['kind'] == 'PR' else '#'}{f['number']} 🚀 agent dispatched",
+                    "message": f["title"], "priority": "min", "tags": "rocket", "url": f["url"], "session_url": session, "click": session}
+        except Exception as e:  # noqa: BLE001
+            print(f"agent-events: firing the routine failed: {e}", file=sys.stderr)
+            push = {"title": f"{repo.split('/')[-1]} dispatch failed", "message": f"{f['kind']} {f['number']}: {e}"[:500],
+                    "priority": "high", "tags": "warning", "url": f["url"]}
+            rc = 1
+    if push and ntfy_url:
+        try:
+            send(ntfy_request(enrich(push, repo), ntfy_url, ntfy_token), dry)
+            print(f"agent-events: pushed: {push['title']}")
+        except Exception as e:  # noqa: BLE001
+            print(f"agent-events: ntfy failed: {e}", file=sys.stderr)
+    elif push:
+        print("agent-events: phone pushes are off (no AGENT_NTFY_URL secret; see `ao secrets`)")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -5,50 +5,86 @@
 ### 1. GitHub
 1. Create an empty **private** repo `agent-ops` (no README), then push this checkout:
    `git remote set-url origin https://github.com/<you>/agent-ops.git && git push -u origin main`.
-2. For each project, review and merge its `claude/agent-kit` PR. CI (`agent-verify`) should be green.
+2. For each project, review and merge its `claude/agent-kit-*` branch. CI (`agent-verify`) should be green.
 3. Recommended: protect each default branch (Settings → Branches): require a PR and the `agent-verify` check.
-4. Install the Claude GitHub App on the agent repos (claude.ai/code asks the first time). Routines and
-   GitHub-label triggers need it.
+4. Install the Claude GitHub App on the agent repos (claude.ai/code asks the first time). Cloud sessions,
+   routines and `--cloud` launches need it.
 
-### 2. Mac
-`ops/mac/setup.sh` (interactive and idempotent) covers tools, the gh login, `ao` on PATH, project clones,
-ntfy, the dashboard, telemetry, and optionally the runner image and its Keychain tokens. Then run
-`ao doctor` and expect only ✅ and ➖.
+### 2. Mac (light: no Docker)
+`ops/mac/setup.sh` is interactive and idempotent. It covers the tools, the gh login, `ao` on your PATH and the
+project clones. It also sets up phone pushes: a private ntfy topic, saved in `~/.claude/settings.json` and as
+each repo's `AGENT_NTFY_URL` Actions secret (`ao secrets`). Then run `ao doctor`: expect only ✅ and ➖.
 
-Phone: install **ntfy** (iOS/Android) and subscribe to the topic that `setup.sh` printed. Also turn on
-notifications in the Claude app, to hear when routines finish.
+Nothing in this mode runs in the background on the Mac. Agents run in the cloud, and GitHub's runners send
+the pushes. `--with-docker` adds the Grafana dashboard, telemetry into it and the sandboxed runner. They need
+about 2 GB of RAM while running: fine on a 16 GB Mac, tight on 8 GB, where a VPS (below) is the better home.
 
-### 3. Cloud environments
-Routines run in a cloud environment (claude.ai/code → environment settings). **Default** works for most
+### 3. Phone
+- **Claude app**: the Code tab lists every cloud session. Open one to watch it live, answer its question, or
+  tell it something new.
+- **GitHub app**: PRs to review, labels to approve work (`agent:ready`) or start it now (`agent:now`).
+  `ao links` prints searches across all your repos (needs your answer, PRs to review, proposed, queue).
+  Open them once on the phone and save them.
+- **ntfy**: subscribe to the topic `setup.sh` printed. Pushes carry buttons: **Session** opens the agent's
+  session in the Claude app, **GitHub** the issue or PR.
+
+### 4. Cloud environments
+Sessions run in a cloud environment (claude.ai/code → environment settings). **Default** works for most
 repos: package registries are allowed, GitHub is always reachable, and each repo's SessionStart hook
-installs its dependencies. A project that needs more (extra hosts, a setup script) uses its own
-environment: set `"environment": "<name>"` on its entry in `projects.json`, and `ao routines` will show it.
-Optional additions, on whichever environment a routine uses:
-- **Phone pings from cloud sessions:** allowed host `ntfy.sh` and variable `AGENT_NTFY_URL=https://ntfy.sh/<your topic>`.
-  You don't need this for status changes (blocked, PR ready, CI failing): the dashboard's bridge sends those.
-- **Telemetry from cloud sessions** (needs the VPS collector below): the variables from
+installs its dependencies. A project that needs more (extra hosts, a setup script) uses its own environment:
+set `"environment": "<name>"` on its entry in `projects.json`. `ao routines` and `/fleet` then use it.
+Optional, on whichever environment you use:
+- **Faster start** (an optional setup script, run once per new container):
+  `for d in */; do if [ -x "$d/scripts/agent/setup" ]; then (cd "$d" && scripts/agent/setup) || true; fi; done`
+- **Telemetry from cloud sessions** (only if you run the collector on a VPS, below): the variables from
   `ao telemetry --target cloud --endpoint https://otel.<your-domain>`, plus a **network secret** for that host
   (header `Authorization`, prefix `Bearer`, value `OTLP_TOKEN`). Saving the secret also allows the host.
-- **Faster start** (optional setup script, runs once per new container):
-  `for d in */; do if [ -x "$d/scripts/agent/setup" ]; then (cd "$d" && scripts/agent/setup) || true; fi; done`
 
-### 4. Routines
-`ao routines` prints a sheet: one **worker** per project (its schedule, an optional GitHub trigger on
-`agent:now` / `agent:fix`, and the prompt), plus the **weekly review**. Create each one at
-claude.ai/code/routines (or `/schedule` in Claude Code), in the environment the sheet names. On Pro,
-stagger the workers across nights (see `routines/README.md`, *Budget*).
+Pushes don't need anything here: they come from GitHub Actions, not from the cloud sessions.
+
+### 5. Routines: schedules and one-tap dispatch
+`ao routines` prints a sheet: one **worker** per project (schedule, environment, prompt), plus the **weekly
+review**. Create each one at claude.ai/code/routines (or `/schedule` in Claude Code), in the environment
+the sheet names. On Pro, stagger the workers across nights (`routines/README.md`, *Budget*).
+
+**One-tap dispatch** (label `agent:now` in the GitHub app → an agent starts within a minute):
+1. Edit the project's worker routine → **Trigger +** → **API**. Copy the URL and generate a token (it's shown once).
+2. On the Mac: `ao secrets <project> --routine`, then paste both. They become that repo's Actions secrets.
+3. The repo's `agent-events` workflow now fires the routine when an issue gets `agent:now` (or a PR `agent:fix`).
+   It pushes "🚀 agent dispatched" with a button to the new session.
+
+Don't use the routine's own GitHub *issue* trigger for this. Issue triggers can't filter by label, so every
+label change, including the agent's own, would start a run.
+
+## Running many agents
+
+There are three ways to start several at once. All of them respect `fleet` in `projects.json`
+(`max_parallel`, `per_project`):
+- **From anywhere:** open a session on agent-ops (Claude app → Code → agent-ops) and type `/fleet`. It reports
+  what every agent is doing and what needs you. `/fleet run` (or `run 3`, `run montessori`) starts sessions on
+  the approved queue. `/fleet answer dst-syndicate#12 use 10M` relays your answer, and `/fleet tell …` steers
+  a running agent. You can also hand it a fresh task: "have an agent add X to montessori".
+- **From the Mac:** `ao fleet` shows the plan and `ao fleet --run` starts them (`claude --cloud`, one per item).
+- **From the GitHub app:** label several issues `agent:now` (needs one-tap dispatch).
+
+Every agent is a separate cloud session drawing on the same plan limits as your own use. On Pro, 2 at a
+time is a sensible ceiling. Each one shows up in the Claude app, where you can open it and reply directly.
 
 ## Daily and weekly
 
-- **Morning:** `ao cockpit`, or the phone. Answer `blocked` items with a comment and `ao dispatch P N`.
-  Review PRs: merge them, or label `agent:fix` with review comments.
-- **Feeding the queue:** keep 1–2 `agent:ready` items per project. Use `ao new P "title" --ready` (`--now`
-  jumps the queue; `--plan` asks for a plan first). Large items: `--plan` → the agent posts a plan and blocks → you approve.
+- **When a push arrives:**
+  - ⛔ *needs your answer*: tap **Session** and reply there. The agent records your answer on the issue and
+    carries on. Or answer on the issue and label it `agent:ready`.
+  - 👀 *PR ready*: review in the GitHub app. Merge it, or label it `agent:fix` with review comments.
+  - ❌ *CI failing*: open the session and say "fix CI", or label the PR `agent:fix`.
+- **Morning:** `/fleet` (phone) or `ao cockpit` (Mac) for the whole picture, then `/fleet run` to put the day's
+  approved items to work.
+- **Feeding the queue:** keep a few `agent:ready` items per project. Use `ao new P "title" --ready`
+  (`--now` jumps the queue; `--plan` asks for a plan first), or write the issue in the GitHub app and label it.
 - **Weekly:** read the *Weekly agent review* issue (filed in agent-ops by the review routine). Triage
-  `agent:proposed` items (label `agent:ready`, or close them) and skim each project's `PROGRESS.md`.
-- **Usage:** the *Claude Code usage* dashboard shows tokens, API-equivalent value, sessions by host and by
-  project. On Pro, the limits are shared with your interactive use. If routines starve your daytime work,
-  cut the number of `ready` items rather than the schedules.
+  `agent:proposed` items (label `agent:ready`, or close them), and skim each project's `PROGRESS.md`.
+- **Usage:** claude.ai → Settings → Usage. On Pro the limits are shared with your interactive use. If agents
+  starve your daytime work, run fewer at once (`fleet.max_parallel`) or cut the `ready` items.
 
 ## Adding a project
 
@@ -59,8 +95,9 @@ cd ~/code/<repo> && scripts/verify               # make the seeded checks fit; e
 # edit CLAUDE.md (project part), docs/agents/ROADMAP.md, .claude/guard-patterns (repo-specific "never" rules)
 git switch -c claude/agent-kit && git add -A && git commit -m "Install agent kit" && git push -u origin HEAD
 ```
-Then open and merge the PR, add `worker_schedule` to its entry in `projects.json`, and create the routine
-(`ao routines`). Add the repo to the weekly review routine's repositories.
+Then open and merge the PR, and run `ao secrets <repo-name>` for pushes. Optionally add `worker_schedule` to
+its entry in `projects.json` and create the routine (`ao routines`). Add the repo to the weekly review
+routine's repositories.
 
 ## Per-project kit options
 
@@ -76,28 +113,35 @@ Edit `kit/`, `stacks/` or `bin/ao` here, run `scripts/verify`, and bump `KIT_VER
 changed. Then roll it out: `ao sync --check` shows drift, and `ao sync` applies it. Each project then gets
 a commit on a `claude/agent-kit-<version>` branch and a PR, like any other change.
 
-## A VPS for cloud telemetry (optional)
+## The Grafana dashboard (optional)
 
-Cloud sessions can't reach your Mac, so their telemetry needs a public collector. On a small VPS with DNS
-for `grafana.<domain>` and `otel.<domain>`:
+The dashboard adds history and token/cost charts from OpenTelemetry. The live picture is in the Claude app,
+`/fleet` and the pushes. It needs Docker and about 1.5 GB of RAM.
+- **Mac with RAM to spare:** `ops/mac/setup.sh --with-docker`, then `ao dashboard open`. Grafana's user is
+  `admin`; the password is `GRAFANA_ADMIN_PASSWORD` in `ops/observability/.env`.
+- **A small VPS** (the better choice for cloud telemetry, since cloud sessions can't reach your Mac). DNS for
+  `grafana.<domain>` and `otel.<domain>`, then:
 ```bash
 git clone https://github.com/<you>/agent-ops && cd agent-ops/ops/observability
 cp .env.example .env   # set GRAFANA_*, GRAFANA_DOMAIN, OTLP_TOKEN (openssl rand -hex 32), GH_TOKEN, NTFY_URL
 COMPOSE_PROFILES=public docker compose up -d     # Caddy: TLS for Grafana and authenticated OTLP on :443
 python3 smoke_test.py --grafana-password <pw>
 ```
-Then point the cloud environment at `https://otel.<domain>` (step 3), and the Mac too if you like:
+Then point the cloud environment at `https://otel.<domain>` (step 4), and the Mac too if you like:
 `ao telemetry --target mac --endpoint https://otel.<domain> --token-env OTLP_TOKEN --apply`.
+Stopped using a local dashboard? `ao telemetry --off --apply` stops new sessions from exporting to it.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
+| No pushes | `ao secrets --check` should show *phone pushes: on*. Then look at the repo's Actions tab: an `agent-events` run per label change, with its log. Test ntfy: `curl -d test <your topic URL>` |
+| `agent:now` didn't start anything | `ao secrets --check` should show *one-tap dispatch: on*. A failed `agent-events` run (GitHub emails you) has the routine's error, usually an expired or regenerated token: run `ao secrets <project> --routine` again. |
+| `/fleet` can't see a project | That session isn't attached to the repo: `/fleet` adds it with `add_repo`. Approve the prompt. |
+| `/fleet` has no session tools | It's running as a local session. Use `ao fleet --run`, or start `/fleet` from the Claude app's Code tab or claude.ai/code. |
 | An item sits in `agent:wip` | The session died or hit the usage limit. After 24h it's stale and gets picked up again, resuming its `claude/issue-<n>-*` branch. To restart now: `scripts/agent/gh-agent release N` (in that repo). |
 | The agent says the guard blocked it | Working as intended. If the rule is wrong for this repo, adjust `.claude/guard-patterns` yourself (agents can't). |
 | `ao loop` stops: "plan usage limit reached" | Wait for the reset; the loop resumes from the queue next time. |
 | Dashboard: agent panels empty | `ao dashboard logs`: the bridge needs GitHub access (`GH_TOKEN`, Keychain `AGENT_DASHBOARD_GH_TOKEN`, or your gh login). |
 | Dashboard: no Claude Code usage | `ao doctor` should show telemetry on. Start a *new* session after `ao telemetry --apply`. Check `ao dashboard smoke`. |
-| Sessions labelled `project=unknown` | The repo has no kit yet, or its `.claude/settings.json` lacks `OTEL_RESOURCE_ATTRIBUTES`: run `ao sync`. |
 | Runner fails at "firewall" | It needs `--cap-add=NET_ADMIN --cap-add=NET_RAW` (`ao loop --docker` adds them). Debug inside: `docker run --rm -it --cap-add=NET_ADMIN --cap-add=NET_RAW agent-runner --shell`. |
-| Notifications stopped | `curl -d test "$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/settings.json")))["env"]["AGENT_NTFY_URL"])')"`, then check the topic in the app. |

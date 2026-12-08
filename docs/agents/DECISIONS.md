@@ -2,6 +2,21 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-08 · **Cloud-first: the session is the unit you watch.** Agents run as cloud sessions; the Claude app
+  (phone, desktop, web) is the live view and the reply box. Docker (Grafana, runner) becomes optional, because an
+  8 GB Mac can't spare ~2 GB for it. Alternatives: keep Grafana local (too heavy), host it (a VPS remains an option).
+- 2026-12-08 · **Pushes from GitHub Actions, not from the agents or a server.** Label and CI events are where state
+  changes, and GitHub's runners can reach ntfy without touching cloud environments. A skipped job costs nothing,
+  so only relevant labels start a runner. Alternatives: polling bridge (needs a host), pushes from cloud sessions
+  (needs ntfy.sh allowed in every environment).
+- 2026-12-08 · **One-tap dispatch through the routine API trigger.** GitHub issue triggers can't filter by label, so
+  they would fire on every label change, the agent's own included. `agent-events` filters exactly and fires
+  `/fire` with the item number. `pull_request_target`, a default-branch checkout and no event text in shell
+  keep the token safe from PRs.
+- 2026-12-08 · **`/fleet` orchestrates with the session tools; approvals stay human.** A cloud session can create,
+  list and message other sessions, so one conversation can run many agents. It may start sessions only for
+  approved items or tasks you type, and the guard keeps `ao dispatch`/`secrets`/`fleet --run` human-only.
+  Alternatives: a web dashboard (another service), routines only (no steering).
 - 2026-12-08 · **Work queue = GitHub issues + `agent:*` labels, REST only.** Visible from the phone, works in
   cloud sessions (where GraphQL `gh` commands fail), no extra service. Alternatives: Beads, Linear, a local DB.
 - 2026-12-08 · **Guardrails are hooks, not prompts.** A PreToolUse guard blocks pushes to default branches,

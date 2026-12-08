@@ -4,6 +4,10 @@
   "cloud_environment": "Default",
   "timezone": "UTC",
   "review_schedule": "23 16 * * 0",
+  "fleet": {
+    "max_parallel": 2,
+    "per_project": 1
+  },
   "defaults": {
     "weight": 1,
     "status": "active"

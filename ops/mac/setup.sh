@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Mac cockpit setup for agent-ops. Idempotent: every step checks first, so re-running is safe.
-#   ops/mac/setup.sh [--yes] [--skip-docker]
+# Mac setup for agent-ops. Idempotent: every step checks first, so re-running is safe.
+#   ops/mac/setup.sh [--yes] [--with-docker]
+# Light by default: agents run in the cloud and you watch them in the Claude app, so nothing heavy runs here.
 # Steps (each asks first, unless --yes): 1 tools  2 GitHub sign-in  3 `ao` on your PATH  4 project clones
-#   5 phone notifications (ntfy)  6 dashboard  7 Claude Code telemetry → dashboard  8 sandboxed runner (optional)
+#   5 phone pushes (ntfy, sent by each repo's GitHub Actions)  6 telemetry check
+#   7 only with --with-docker: the Grafana dashboard, telemetry into it, and the sandboxed runner (needs ~2 GB of RAM)
 # Written for macOS's stock bash 3.2. AO_SETUP_ANY_OS=1 lets it run elsewhere (used by the tests).
 set -euo pipefail
 AO_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OBS_ENV="${AO_OBS_ENV:-$AO_HOME/ops/observability/.env}"
-YES=0; SKIP_DOCKER=0
+YES=0; SKIP_DOCKER=1
 for arg in "$@"; do
   case "$arg" in
     --yes) YES=1 ;;
-    --skip-docker) SKIP_DOCKER=1 ;;
-    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+    --with-docker) SKIP_DOCKER=0 ;;
+    --skip-docker) SKIP_DOCKER=1 ;;  # the default; kept so old instructions still work
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -60,7 +63,7 @@ if [ "$(uname -s)" != "Darwin" ] && [ "${AO_SETUP_ANY_OS:-0}" != "1" ]; then
   exit 1
 fi
 
-bold "1/8  Tools"
+bold "1/7  Tools"
 have brew || { echo "  Install Homebrew first (https://brew.sh), then re-run this script." >&2; exit 1; }
 for t in gh jq; do if have "$t"; then ok "$t"; else brew install "$t"; fi; done
 if python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
@@ -74,7 +77,15 @@ elif ask "Install Claude Code (Homebrew cask)?"; then
   brew install --cask claude-code || note "that failed: use the official installer: curl -fsSL https://claude.ai/install.sh | bash"
 fi
 if [ "$SKIP_DOCKER" = 1 ]; then
-  note "Docker steps skipped (--skip-docker)"
+  note "light mode: no Docker (add --with-docker for the Grafana dashboard and the sandboxed runner)"
+else
+  mem_gb="$( (sysctl -n hw.memsize 2>/dev/null || echo 0) | awk '{printf "%d", $1 / 1073741824}')"
+  if [ "${mem_gb:-0}" -gt 0 ] && [ "$mem_gb" -le 8 ]; then
+    note "this Mac has ${mem_gb} GB of RAM: the dashboard stack takes about 1.5 GB of it while it runs"
+  fi
+fi
+if [ "$SKIP_DOCKER" = 1 ]; then
+  :
 elif have docker; then
   ok "docker"
 elif ask "Install OrbStack (a light Docker for Mac, for the dashboard and the sandboxed runner)?"; then
@@ -85,7 +96,7 @@ else
   SKIP_DOCKER=1
 fi
 
-bold "2/8  GitHub"
+bold "2/7  GitHub"
 if gh auth status >/dev/null 2>&1; then
   ok "gh is signed in as $(gh api user --jq .login 2>/dev/null || echo '?')"
 else
@@ -93,7 +104,7 @@ else
 fi
 gh auth setup-git >/dev/null 2>&1 || true
 
-bold "3/8  The ao command"
+bold "3/7  The ao command"
 mkdir -p "$HOME/.local/bin"
 ln -sfn "$AO_HOME/bin/ao" "$HOME/.local/bin/ao"
 ok "~/.local/bin/ao → $AO_HOME/bin/ao"
@@ -113,7 +124,7 @@ else:
     print("  ✓ ~/.zshrc already has ~/.local/bin on PATH")
 PY
 
-bold "4/8  Project clones (next to agent-ops)"
+bold "4/7  Project clones (next to agent-ops; used by ao sync and ao fleet --run)"
 projects="$(python3 - "$AO_HOME" <<'PY'
 import json, pathlib, sys
 cfg = json.loads((pathlib.Path(sys.argv[1]) / "projects.json").read_text())
@@ -134,7 +145,7 @@ done <<EOF
 $projects
 EOF
 
-bold "5/8  Phone notifications (ntfy)"
+bold "5/7  Phone pushes (ntfy)"
 NTFY_URL="$(user_env AGENT_NTFY_URL)"
 if [ -n "$NTFY_URL" ]; then
   ok "AGENT_NTFY_URL is set: $NTFY_URL"
@@ -150,9 +161,26 @@ if [ -n "$NTFY_URL" ]; then
     curl -fsS -m 10 -H "Title: agent-ops" -H "Tags: robot" -d "Notifications from your agents will arrive here." "$NTFY_URL" >/dev/null \
       && ok "sent" || note "couldn't reach $NTFY_URL"
   fi
+  if ask "Let each project's GitHub Actions send these pushes (stores the topic as the repo secret AGENT_NTFY_URL)?"; then
+    "$AO_HOME/bin/ao" secrets || note "that failed: run 'ao secrets' again once gh is signed in"
+  fi
 fi
 
-bold "6/8  Dashboard (Grafana, Prometheus, Loki, OpenTelemetry collector, GitHub bridge)"
+bold "6/7  Telemetry"
+endpoint="$(user_env OTEL_EXPORTER_OTLP_ENDPOINT)"
+if [ "$SKIP_DOCKER" = 1 ] && [ -n "$endpoint" ] && [[ "$endpoint" == *localhost* ]]; then
+  note "Claude Code exports usage to $endpoint, a local dashboard light mode doesn't run"
+  if ask "Turn that export off?"; then
+    "$AO_HOME/bin/ao" telemetry --off --apply
+  fi
+else
+  ok "${endpoint:-off (usage is on claude.ai → Settings → Usage)}"
+fi
+
+bold "7/7  Docker extras: dashboard, telemetry, sandboxed runner"
+if [ "$SKIP_DOCKER" = 1 ]; then
+  note "skipped (light mode; re-run with --with-docker on a Mac with RAM to spare, or put the dashboard on a VPS: docs/RUNBOOK.md)"
+else
 if [ -f "$OBS_ENV" ]; then
   ok "$OBS_ENV exists"
 else
@@ -170,27 +198,24 @@ with os.fdopen(fd, "w") as fh:
 PY
   ok "wrote $OBS_ENV (random Grafana password and collector token; readable only by you)"
 fi
-if [ "$SKIP_DOCKER" = 0 ] && ask "Start the dashboard now?"; then
+if ask "Start the dashboard now?"; then
   if ask "Store a read-only GitHub token for the dashboard in the Keychain? (otherwise it uses your gh login)" n; then
     keychain_set AGENT_DASHBOARD_GH_TOKEN "github.com/settings/personal-access-tokens → fine-grained, your agent repos, Contents + Issues + Pull requests: read-only. Paste it:"
   fi
   "$AO_HOME/bin/ao" dashboard up
 fi
 
-bold "7/8  Telemetry: Claude Code on this Mac → the dashboard"
 if [ -n "$(user_env OTEL_EXPORTER_OTLP_ENDPOINT)" ]; then
   ok "already exporting to $(user_env OTEL_EXPORTER_OTLP_ENDPOINT)"
 elif ask "Send Claude Code usage metrics from this Mac to the local dashboard?"; then
   "$AO_HOME/bin/ao" telemetry --target mac --apply
 fi
 
-bold "8/8  Sandboxed runner (optional: ao loop NAME --docker)"
-if [ "$SKIP_DOCKER" = 1 ]; then
-  note "skipped (needs Docker)"
-elif ask "Build the runner image and store its two tokens in the Keychain?" n; then
+if ask "Build the sandboxed runner image (ao loop NAME --docker) and store its two tokens in the Keychain?" n; then
   docker build -t agent-runner "$AO_HOME/ops/runner"
   keychain_set CLAUDE_CODE_OAUTH_TOKEN "Run 'claude setup-token' in another terminal (uses your subscription), then paste the token:"
   keychain_set AGENT_RUNNER_GH_TOKEN "Fine-grained token, only your agent repos: Contents, Issues, Pull requests read and write. Paste it:"
+fi
 fi
 
 bold "Check"
@@ -198,8 +223,10 @@ bold "Check"
 cat <<'EOF'
 
 Next:
-  · Open a new terminal, then: ao cockpit          (what needs you, across every project)
-  · ao dashboard open                             (Grafana: cockpit + Claude Code usage)
-  · ao routines                                   (the scheduled cloud workers to create at claude.ai/code)
+  · Phone: the Claude app (agents live in the Code tab), the GitHub app, and ntfy subscribed to your topic
+  · Open a new terminal, then: ao cockpit          (what needs you, with links to each agent's session)
+  · ao fleet                                      (what agents would start now; ao fleet --run starts them in the cloud)
+  · From anywhere: open a session on agent-ops and type /fleet
+  · ao routines                                   (scheduled workers and one-tap dispatch, set up at claude.ai/code)
   · docs/RUNBOOK.md                               (daily flow, adding a project, troubleshooting)
 EOF

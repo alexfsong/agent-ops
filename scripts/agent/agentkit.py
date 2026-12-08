@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1.1.0"
+KIT_VERSION = "1.2.0"
 API_TIMEOUT = int(os.environ.get("AGENTKIT_API_TIMEOUT", "60"))
 STALE_WIP_HOURS = 24
 
@@ -161,7 +161,7 @@ def api(method: str, path: str, body=None, params: dict | None = None):
     if not token:
         raise GitHubError("no `gh` CLI on PATH and no GH_TOKEN/GITHUB_TOKEN set")
     req = urllib.request.Request(
-        "https://api.github.com/" + path, method=method,
+        os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/") + "/" + path, method=method,
         data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                  "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "agent-kit"})
@@ -303,6 +303,37 @@ def ci_state(repo: str, sha: str) -> str:
     if not states:
         return "none"
     return "failure" if "failure" in states else "pending" if "pending" in states else "success"
+
+
+# --------------------------------------------------------------------------- agent trail on an item
+FOOTER_TAG = "<!-- agent-kit -->"  # gh-agent puts it on every comment it writes
+BLOCK_HEADER = "### 🤖 Blocked: needs a human"
+SESSION_URL_RE = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")  # the footer wraps it in _italics_
+
+
+def trail_from(comments: list[dict], body: str = "") -> dict:
+    """The newest agent session linked from an item, and its newest open question (a gh-agent block comment)."""
+    session, question = "", ""
+    for c in reversed(comments):
+        text = c.get("body") or ""
+        if FOOTER_TAG not in text:
+            continue
+        if not session:
+            m = SESSION_URL_RE.search(text)
+            session = m.group(0) if m else ""
+        if not question and text.startswith(BLOCK_HEADER):
+            question = text[len(BLOCK_HEADER):].split("\n_To send it back")[0].strip()
+        if session and question:
+            break
+    if not session and FOOTER_TAG in (body or ""):
+        m = SESSION_URL_RE.search(body)
+        session = m.group(0) if m else ""
+    sid = SESSION_URL_RE.search(session)
+    return {"session_url": session, "session_id": sid.group(1) if sid else "", "question": question}
+
+
+def agent_trail(repo: str, number: int, body: str = "") -> dict:
+    return trail_from(api_list(f"repos/{repo}/issues/{number}/comments"), body)
 
 
 # --------------------------------------------------------------------------- local state
