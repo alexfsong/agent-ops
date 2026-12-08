@@ -87,6 +87,7 @@ flowchart LR
   gh -- "ao cockpit --json: items + session links" --> fleet[/fleet session/]
   fleet -- "list / create / message sessions" --> s
   fleet -- "refresh: ao board → snapshot file" --> dash[(Agent sessions dashboard)]
+  pane[Agents pane: agent-cockpit mod] -- "every 20 s: list_sessions · replies: send_message" --> s
   app([Claude app · claude.ai/code · desktop]) <-- "watch, answer, steer" --> s
 ```
 
@@ -111,6 +112,11 @@ flowchart LR
   on that branch and its CI. It sorts every session into needs-you, stopped, working, review, up next or done.
   The session uploads the file and points the dashboard at it. It's a snapshot because the session list is only
   reachable through a session's tools, not from a page.
+- **The Agents pane** is the live view: a Claude Code mod (`plugins/agent-cockpit`) loaded into a cloud session on
+  agent-ops by `/fleet cockpit`. Its hooks call the session tools from code (`$.mcp.call`): `list_sessions` every
+  20 s while the pane is on screen, `send_message` for a reply. So it costs no model turns. It draws the pane on
+  each surface that shows the session (desktop and phone apps), keeps its cards in the session's `$.state`, and turns
+  `@n …` typed by the person into a reply to card n.
 
 ## 5. Observability (optional, Docker)
 

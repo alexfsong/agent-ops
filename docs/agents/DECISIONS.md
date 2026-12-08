@@ -2,6 +2,14 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-08 · **The live cockpit is a mod's pane in a cloud session, not a page.** The user wanted to answer
+  agents from the summary and never refresh by hand. A page can't reach the session tools. A mod's hooks can, from
+  code (`$.mcp.call`), with no model turns: `list_sessions` on a 20 s timer while the pane is on screen, and
+  `send_message` for replies. It draws on the desktop and phone apps, beside a session on agent-ops. `@n …` in the
+  chat is the fallback where an app doesn't draw text fields. Costs: a reply reaches the agent as a peer message,
+  so permission prompts still need the session itself. And the mod lives on the session's machine, so
+  `/fleet cockpit` loads it again after the machine is reclaimed. Alternatives: the snapshot dashboard on a short
+  schedule (a model session per refresh, and no replies), and a local session on the Mac (it has no session tools).
 - 2026-12-08 · **The sessions dashboard is a snapshot that sessions refresh, not a live page.** The session list is
   only reachable through a cloud session's tools, so no page can query it. `/fleet` (or an optional routine) reads
   it, `ao board` joins it with GitHub deterministically and tested, and the page reads one JSON file. It covers every

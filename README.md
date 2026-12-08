@@ -11,9 +11,10 @@ nothing heavy runs on the Mac.
   answer it in the Claude app (Code tab), on claude.ai/code or in the desktop app.
 - **One session to run them all.** `/fleet` in a session on this repo shows what every agent is doing and
   what needs me. It starts agents on the approved queue and relays my answers.
-- **Every session on one page.** The *Agent sessions* dashboard (a private Claude artifact; `ao links` prints its
-  link) lists your sessions from the past week: what each is doing, what it needs from you, its issue, PR and CI,
-  and a button to open it. `/fleet` keeps it fresh.
+- **A live cockpit.** `/fleet cockpit` in a session on agent-ops opens the *Agents* pane beside it. It lists every
+  session grouped by what it needs from you, updates itself every 20 seconds, and has a reply box and an Open link
+  on each card. Typing `@2 your answer` in the chat answers card 2. The *Agent sessions* dashboard (a private Claude
+  artifact; `ao links` prints its link) is a snapshot of the same list, with issues, PRs and CI, for sharing.
 - **Pushes, and one-tap starts.** Each repo's GitHub Actions push to my phone (ntfy) when an agent starts,
   asks a question, opens a PR or breaks CI. Labeling an issue `agent:now` in the GitHub app starts an agent
   on it.
@@ -39,7 +40,8 @@ flowchart LR
 |---|---|---|
 | Watch an agent, answer it | Claude app → Code | Claude desktop app or claude.ai/code |
 | What needs me, across everything | ntfy pushes · `/fleet` in a session on agent-ops | `ao cockpit` (with session links) · `/fleet` |
-| Every session at a glance | the Agent sessions dashboard | same |
+| Every session, live, with reply boxes | the Agents pane: `/fleet cockpit` in a session on agent-ops | same, in the desktop app |
+| A snapshot to share | the Agent sessions dashboard (`/fleet refresh`) | same |
 | Start agents | label `agent:now` · `/fleet run` | `ao fleet --run` · `/fleet run` |
 | PRs, approvals | GitHub app · `ao links` searches | GitHub · `ao dispatch` |
 | Usage | claude.ai → Settings → Usage | same |
@@ -63,10 +65,10 @@ Details are in [docs/RUNBOOK.md](docs/RUNBOOK.md), including the optional Grafan
 
 | You want to… | Do this |
 |---|---|
-| See what needs you | ntfy pushes, the sessions dashboard, `/fleet`, `ao cockpit` (or `--watch 60`), `ao links` |
+| See what needs you | the Agents pane (`/fleet cockpit`), ntfy pushes, `/fleet`, `ao cockpit` (or `--watch 60`), `ao links` |
 | Give agents work | `ao new <project> "title" --ready`, or label an issue `agent:ready` (`agent:now` = start now) |
 | Start several agents | `/fleet run 3`, or `ao fleet --run` on the Mac (limits: `fleet` in `projects.json`) |
-| Answer a blocked agent | Tap the push: it opens the agent's session. Reply there, or `/fleet answer <project>#N …` |
+| Answer a blocked agent | Type in its card in the Agents pane (or `@N …` in that chat). Or tap the push to open its session and reply there, or `/fleet answer <project>#N …` |
 | Ask for changes on a PR | Review on GitHub, then label the PR `agent:fix` (or reply in its session) |
 | Work on something yourself | `ao launch <project> [N]` (add `--cloud` to run it in the cloud) |
 | Check costs and activity | claude.ai usage page. The Grafana *Claude Code usage* dashboard if you run it |

@@ -8,9 +8,14 @@
 - `ao cockpit` shows each item's agent session link (`--json` for `/fleet`). `ao fleet` plans and starts
   agents within `fleet` limits. `ao secrets` sets the Actions secrets. `ao links` gives GitHub searches for the
   phone.
+- **Agents pane (live cockpit)**: `plugins/agent-cockpit`, a Claude Code mod. `/fleet cockpit` loads it into a cloud
+  session on agent-ops. It lists every session by what it needs and refreshes every 20 s while on screen. It has a
+  reply box and an Open link per card, and `@n …` in the chat replies too. All of it runs from code, with no model
+  turns. Tests: `claude plugin test plugins/agent-cockpit` (8). `tests/test_cockpit_mod.py` runs them when `claude`
+  is installed.
 - **Agent sessions dashboard**: a private Claude artifact (`dashboard` in `projects.json`) with every session
-  from the past week: status, question, progress, issue/PR/CI and a link. `/fleet refresh` updates it through
-  `ao board` (and `/fleet` does when it's over an hour old). An optional refresh routine is in `ao routines`.
+  from the past week: status, question, progress, issue/PR/CI and a link. It's a snapshot now, not the live view:
+  `/fleet refresh` updates it through `ao board`. An optional refresh routine is in `ao routines`.
 - `ops/mac/setup.sh` is light by default. `--with-docker` adds the Grafana stack and the runner. Both still
   work and are tested.
 - Telemetry labels: each repo's `.claude/settings.json` sets `project=`; `ao` adds `host.kind` via `--settings`;
@@ -29,10 +34,15 @@
   `ao secrets`). Then `ao secrets --check`.
 - Create the worker routines (`ao routines`). Optionally add an API trigger and run `ao secrets <p> --routine`.
 - First live run of `/fleet run` (not yet exercised against real sessions: it needs a person's go-ahead to spend quota).
+- Try the Agents pane on the phone app: whether it draws the reply boxes there (else `@n` in the chat), and how
+  long an idle cockpit session keeps its machine.
 - First `/fleet refresh` from a fresh session on agent-ops. The first snapshot was taken by hand with the same tools
   and `ao board`, not through the skill. Optional: the *dashboard refresh* routine (`ao routines`).
 
 ## Gotchas
+- The Agents pane mod lives in the session's machine (`~/.claude/dev-mods/<session>/`), not in the repo's plugin
+  settings, so it needs `/fleet cockpit` again after the machine is reclaimed. A mod's `atom` needs literal
+  `{ plugin, key }` references: validate refuses a helper that builds them.
 - `list_sessions` has no repo, branch, model or cost: `/fleet refresh` calls `get_session` for each session. A
   session can't report its own final state, so `ao board` leaves the refreshing one out
   (`CLAUDE_CODE_REMOTE_SESSION_ID` is `cse_<id>` for session `session_<id>`).

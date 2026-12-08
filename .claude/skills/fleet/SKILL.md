@@ -1,7 +1,7 @@
 ---
 name: fleet
-description: Run and watch the user's agents across all their projects from this one session. Show what each agent is doing and what needs the user, start cloud sessions on approved queue items (or on a task the user types), relay answers and instructions to running agents, keep the Agent sessions dashboard fresh, and tidy finished sessions. Use for "status", "what needs me", "run the queue", "start N agents", "answer #N …", "tell the agent on #N …", "what is #N doing", "refresh the dashboard", "tidy up".
-argument-hint: "[status | run [K] [project] | run <project>#<n> | answer <project>#<n> <text> | tell <project>#<n> <text> | look <project>#<n> | refresh | tidy]"
+description: Run and watch the user's agents across all their projects from this one session. Show what each agent is doing and what needs the user, start cloud sessions on approved queue items (or on a task the user types), relay answers and instructions to running agents, open the live Agents pane (the cockpit), keep the Agent sessions dashboard fresh, and tidy finished sessions. Use for "status", "what needs me", "cockpit", "run the queue", "start N agents", "answer #N …", "tell the agent on #N …", "what is #N doing", "refresh the dashboard", "tidy up".
+argument-hint: "[status | cockpit | run [K] [project] | run <project>#<n> | answer <project>#<n> <text> | tell <project>#<n> <text> | look <project>#<n> | refresh | tidy]"
 ---
 
 # Fleet: the user's control session for many agents
@@ -38,8 +38,7 @@ session list (Claude app → Code, claude.ai/code, the desktop app), where they 
    - **Waiting on approval:** a count of proposed items. Approving them is the user's call: link the
      GitHub search from `bin/ao links`.
 3. Don't read transcripts (`list_events`) for status. Read one only when asked about one agent.
-4. End with the dashboard link (`dashboard.url` in `projects.json`). If its snapshot is over an hour old (`updated.at` of
-   `datasets/sessions`, read with `db_get`), refresh it after your reply, reusing the `list_sessions` page you have.
+4. If the Agents pane isn't open in this session, end with: "For a live view with reply boxes: `/fleet cockpit`."
 
 ## run
 
@@ -55,7 +54,7 @@ session list (Claude app → Code, claude.ai/code, the desktop app), where they 
   made of their words, then: "Work on a `claude/` branch. Run `scripts/verify`. Open a PR with
   `scripts/agent/gh-agent pr --title … --body-file …`. If you need a decision, ask in this session and stop."
 - Reply with one line per agent started, each with its session link, and say how many agents are now running.
-  Then refresh the dashboard so the new sessions show on it.
+  The Agents pane, if it is open, shows them by itself.
 - **Budget:** every session draws on the same plan limits as the user's own chats. Stay within the plan unless the
   user asked for a number. If a call fails on a usage limit, stop starting sessions and say so.
 
@@ -83,11 +82,30 @@ the agent may do: the repo's guard and CLAUDE.md still apply.
 `list_events` with `kinds: ["assistant"]` and `limit: 100`. Summarise what it did last and what it's doing now in
 three lines, plus the session link.
 
+## cockpit (the live Agents pane)
+
+The live view: a pane beside this session that lists every session grouped by what it needs. Each card has a reply
+box and an Open session link. The pane reads the session list by itself every 20 seconds while it is on screen,
+from code and with no model turns. A reply goes to that session with `send_message`. `@n <reply>`, typed in the
+chat, answers card n the same way. The mod is `plugins/agent-cockpit` (its README has the details).
+
+1. If `/cockpit` is already a command in this session, the mod is loaded: tell the user to type `/cockpit`. Stop.
+2. Load the `plugin-authoring` skill with the Skill tool. Its text names this session's mods folder (under WHERE TO
+   WRITE IT) and starts the engine's watch on it.
+3. Copy the mod there unchanged: `mkdir -p <mods folder> && cp -R plugins/agent-cockpit <mods folder>/`.
+4. Reply in one line: the Agents pane opens when this turn ends. If they are asked "Turn on the mods Claude writes
+   in this session?", the answer is "Turn them on".
+
+The mod lives on this session's machine. A cloud machine is reclaimed after a while with no activity, so if the user
+comes back and the pane is gone, run these steps again.
+
 ## refresh (the Agent sessions dashboard)
 
-`projects.json` → `dashboard` names it: `url`, `slug` (for the artifact tools) and `dataset` (`sessions`). The page
-lists the user's sessions from the past week with what each is doing and what it needs, joined with the GitHub side. Only
-a session with session tools can read the session list, so the page shows a snapshot that you take here:
+The dashboard is a snapshot page, good for sharing or for a quick look without a session. The live view is the
+cockpit above. Refresh it only when the user asks, or from its routine. `projects.json` → `dashboard` names it:
+`url`, `slug` (for the artifact tools) and `dataset` (`sessions`). The page lists the user's sessions from the past
+week with what each is doing and what it needs, joined with the GitHub side. Only a session with session tools can
+read the session list, so the page shows a snapshot that you take here:
 
 1. `list_sessions` (`mine: true`, `limit: 100`). Keep the sessions updated in the last 7 days whose `session_status`
    isn't `SESSION_STATUS_ARCHIVED`: at most 15, newest first.

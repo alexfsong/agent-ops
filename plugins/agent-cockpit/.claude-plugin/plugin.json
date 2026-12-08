@@ -1,0 +1,6 @@
+{
+  "name": "agent-cockpit",
+  "version": "0.1.0",
+  "description": "A live Agents pane in a cloud session: every agent session grouped by what it needs, with a reply box and an Open link on each.",
+  "types": "./types/index.d.ts"
+}

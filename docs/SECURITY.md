@@ -50,6 +50,9 @@ are plain text).
 - **The Agent sessions dashboard**: a file with your recent sessions' titles, summaries, questions, repo and branch
   names, models and costs, kept with a private Claude artifact. Anyone you share the dashboard with can read the
   whole file, whatever the page shows, so share it only with people who may see all of that.
+- **The Agents pane** sends nothing new outside Claude: it reads your session list and sends your replies, both
+  through the session tools. It shows other sessions' titles and summaries but never hands them to a model. It
+  relays only what you type, in a reply box or as `@n …` in the chat, and never a message another session sent.
 - **A public collector** (VPS + Caddy, for cloud telemetry): OTLP needs a bearer token, and Grafana sits
   behind its login over TLS.
 
