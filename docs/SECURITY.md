@@ -9,6 +9,7 @@ Here is what stops each of those, and what doesn't.
 | Risk | Control | Where |
 |---|---|---|
 | Push to the default branch, force push, merging its own PR | guard hook blocks it; routines can push only to `claude/*`; add branch protection on `main` too | `agentkit.check_bash`, GitHub settings |
+| A routine that must commit generated files to `main` | `allow_default_push` (per project, in `projects.json`): only files matching its globs, only fast-forward, never code | `agentkit._push_allowed_by_paths` |
 | Reading or committing secrets | guard blocks reads of `.env*`, keys, wallets, credential stores and env dumps; `secret-scan` runs in verify and CI | `SECRET_PATH_RE`, `scripts/agent/secret-scan` |
 | Deploys, real networks, paid services | guard blocks generic deploy commands, plus each repo's `.claude/guard-patterns` (dst-syndicate: any `--network` other than hardhat/localhost, `hardhat vars`, every `terao:*` task) | `.claude/guard-patterns` |
 | Weakening the guardrails | guard blocks edits to `.claude/settings*.json`, hooks, guard patterns, `scripts/agent/`, `scripts/verify`, workflows; CI re-runs verify on every PR | `KIT_PATH_RE` |

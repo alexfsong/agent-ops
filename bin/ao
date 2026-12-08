@@ -206,7 +206,9 @@ def replace_block(text: str, block: str) -> str:
     return text.rstrip() + "\n\n" + block + "\n"
 
 
-def install(target: Path, stack: str, name: str, check=False) -> list[str]:
+def install(target: Path, stack: str, name: str, check=False, options: dict | None = None) -> list[str]:
+    """Install or update the kit in a checkout. options: the project's kit_options from projects.json
+    (written to .claude/agent-kit.json); None keeps whatever the checkout has."""
     changes: list[str] = []
 
     def put(rel, content: bytes, mode=None, overwrite=True):
@@ -256,6 +258,9 @@ def install(target: Path, stack: str, name: str, check=False) -> list[str]:
     if add:
         put(".gitignore", ("\n".join(lines + ([""] if lines else []) + ["# agent kit (agent-ops)"] + add) + "\n").encode())
     meta = {"kit_version": ak.KIT_VERSION, "source": "agent-ops", "name": name, "stack": stack, "managed": sorted(managed)}
+    opts = old.get("options") if options is None else options
+    if opts:
+        meta["options"] = opts
     put(".claude/agent-kit.json", (json.dumps(meta, indent=2) + "\n").encode())
     return changes
 
@@ -300,7 +305,7 @@ def cmd_doctor(a):
             if not meta:
                 line(False, p["name"], f"kit not installed: ao bootstrap {path}")
                 continue
-            drift = install(path, meta.get("stack", "generic"), p["name"], check=True)
+            drift = install(path, meta.get("stack", "generic"), p["name"], check=True, options=p.get("kit_options"))
             detail.append(f"kit {meta['kit_version']}" + (f", {len(drift)} file(s) out of date: ao sync {p['name']}" if drift else ", in sync"))
         try:
             have = {lb["name"] for lb in ak.api_list(f"repos/{p['repo']}/labels")}
@@ -320,7 +325,8 @@ def cmd_bootstrap(a):
         sys.exit(f"ao: {target} is not a git checkout")
     stack = a.stack or detect_stack(target)
     name = a.name or target.name
-    changes = install(target, stack, name)
+    known = next((p for p in load_config()["projects"] if p["name"] == name), {})
+    changes = install(target, stack, name, options=known.get("kit_options"))
     print(f"Installed agent kit {ak.KIT_VERSION} ({stack} stack) into {target}: {len(changes)} file(s)")
     for c in changes:
         print("  " + c)
@@ -352,7 +358,8 @@ def cmd_sync(a):
             print(f"– {p['name']}: no local clone, skipped")
             continue
         meta = ak.read_json(path / ".claude" / "agent-kit.json") or {}
-        changes = install(path, p.get("stack") or meta.get("stack") or detect_stack(path), p["name"], check=a.check)
+        changes = install(path, p.get("stack") or meta.get("stack") or detect_stack(path), p["name"], check=a.check,
+                          options=p.get("kit_options"))
         drifted += bool(changes)
         verb = "would change" if a.check else "updated"
         print(f"{'✳️' if changes else '✅'} {p['name']}: " + (f"{verb} {len(changes)} file(s): " + ", ".join(changes) if changes else "in sync"))

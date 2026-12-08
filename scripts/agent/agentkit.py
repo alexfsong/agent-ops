@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1.0.0"
+KIT_VERSION = "1.1.0"
 API_TIMEOUT = int(os.environ.get("AGENTKIT_API_TIMEOUT", "60"))
 STALE_WIP_HOURS = 24
 
@@ -463,6 +463,34 @@ def _git_sub(seg: list[str]):
     return None, [], cdir
 
 
+def kit_options(root) -> dict:
+    """Per-project kit options, set in agent-ops' projects.json ("kit_options") and written by `ao sync`
+    into .claude/agent-kit.json (a guardrail file agents can't edit)."""
+    try:
+        return dict(json.loads((Path(root) / ".claude" / "agent-kit.json").read_text()).get("options") or {})
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _push_allowed_by_paths(cwd: str, dst: str, src: str) -> bool:
+    """kit option allow_default_push: [globs]. A plain (fast-forward) push to the default branch is allowed
+    when every file it changes matches one of the globs, e.g. a routine that commits generated digests.
+    Anything we can't establish (no option, no origin ref, not a fast-forward) means no."""
+    import fnmatch
+    root = repo_root(cwd)
+    globs = [g for g in (kit_options(root).get("allow_default_push") or []) if isinstance(g, str) and g] if root else []
+    if not globs:
+        return False
+    base = f"refs/remotes/origin/{dst}"
+    try:
+        git("rev-parse", "--verify", "--quiet", base, cwd=cwd)
+        git("merge-base", "--is-ancestor", base, src, cwd=cwd)
+        changed = [f for f in git("diff", "--name-only", "--no-renames", f"{base}...{src}", cwd=cwd).splitlines() if f]
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(changed) and all(any(fnmatch.fnmatchcase(f, g) for g in globs) for f in changed)
+
+
 def _check_push(args: list[str], cwd: str) -> str | None:
     opts = [a for a in args if a.startswith("-")]
     pos = [a for a in args if not a.startswith("-")]
@@ -475,7 +503,7 @@ def _check_push(args: list[str], cwd: str) -> str | None:
     refspecs = pos[1:]
     if not refspecs:
         br = current_branch(cwd)
-        if br in protected:
+        if br in protected and not _push_allowed_by_paths(cwd, br, "HEAD"):
             return f"You're on `{br}`. Create a claude/<topic> branch, push that, and open a PR."
         return None
     for r in refspecs:
@@ -487,7 +515,9 @@ def _check_push(args: list[str], cwd: str) -> str | None:
         dst = dst[len("refs/heads/"):] if dst.startswith("refs/heads/") else dst
         if dst.startswith("refs/tags/") or dst.startswith("v") and re.match(r"^v\d", dst):
             return "Pushing tags is for humans."
-        if dst in protected:
+        src = r.split(":", 1)[0] if ":" in r else r
+        src = "HEAD" if src in ("", "@") else src
+        if dst in protected and not _push_allowed_by_paths(cwd, dst, src):
             return f"Pushing to `{dst}` is for humans: push a claude/ branch and open a PR."
     return None
 

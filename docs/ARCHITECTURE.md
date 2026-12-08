@@ -27,6 +27,16 @@ Hooks (all Python, stdlib only):
   a PR or a `block` question. A session gets 3 nudges (1 when someone is watching), then is let go.
 - **Notification** sends "Claude needs you" to your phone through ntfy.
 
+Per-project options live in `projects.json` under `kit_options`. `ao sync` writes them into
+`.claude/agent-kit.json`, a guardrail file agents can't edit:
+- `"session_start": "quiet"` makes the SessionStart hook print nothing unless the session holds a claim.
+  This suits repos used mostly for something else, such as Montessori's tutoring sessions. `/next-task`
+  reads the queue itself, so agent sessions lose nothing.
+- `"allow_default_push": ["digests/**", ...]` lets a plain, fast-forward push to the default branch
+  through when every file it changes matches a glob. This is for routines that commit generated output,
+  like news-aggregator's daily digest. Code changes still need a PR, and anything the guard can't
+  establish (no origin ref, not a fast-forward) is refused.
+
 The verify stamp is a hash of the working tree (code only: `*.md` and `docs/**` are excluded), stored in
 `.claude/state/verify.json`. A session that already ran verify on the same code isn't made to run it again.
 

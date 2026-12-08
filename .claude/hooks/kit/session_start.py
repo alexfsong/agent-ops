@@ -24,6 +24,15 @@ if data.get("source", "startup") in ("startup", "clear") and setup.is_file() and
     except subprocess.TimeoutExpired:
         out.append("WARNING: scripts/agent/setup timed out after 9 minutes.")
 
+claim = ak.load_claim(root)
+holding = bool(claim and claim.get("status") == "claimed")
+if ak.kit_options(root).get("session_start") == "quiet" and not holding:
+    # Repos used mostly for other things (e.g. a tutoring skill): no queue talk in every session.
+    # /next-task reads the queue itself, so agent sessions lose nothing.
+    if out:
+        print("\n".join(out))
+    sys.exit(0)
+
 ak.API_TIMEOUT = 15
 try:
     repo = ak.repo_slug(root)
@@ -37,8 +46,7 @@ except Exception:
     verified = "unknown"
 out.insert(0, f"## Agent kit: session context\n- Repo `{repo}` · branch `{branch}` ({'uncommitted changes' if dirty else 'clean'}) · scripts/verify {verified}")
 
-claim = ak.load_claim(root)
-if claim and claim.get("status") == "claimed":
+if holding:
     out.append(f"- You hold a claim on #{claim['number']} ({claim.get('title', '')!r}) from {claim.get('claimed_at')}. "
                "Resume it and hand it off (gh-agent pr / block / release).")
 

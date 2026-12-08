@@ -62,6 +62,14 @@ git switch -c claude/agent-kit && git add -A && git commit -m "Install agent kit
 Then open and merge the PR, add `worker_schedule` to its entry in `projects.json`, and create the routine
 (`ao routines`). Add the repo to the weekly review routine's repositories.
 
+## Per-project kit options
+
+Set `kit_options` on a project in `projects.json`, then run `ao sync <name>` and commit the result in that repo:
+```json
+{"name": "news-aggregator", "kit_options": {"allow_default_push": ["digests/**", "state/**"]}}
+{"name": "montessori", "kit_options": {"session_start": "quiet"}}
+```
+
 ## Changing the kit
 
 Edit `kit/`, `stacks/` or `bin/ao` here, run `scripts/verify`, and bump `KIT_VERSION` if managed files
