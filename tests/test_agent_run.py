@@ -34,8 +34,9 @@ def raw(n, labels, kind="issue", body="", created="2026-12-01T00:00:00Z", update
 
 
 class FakeGitHub(ar.GitHub):
-    def __init__(self, raws, comments=None, events=None, prs=None):
+    def __init__(self, raws, comments=None, events=None, prs=None, files=None):
         super().__init__(REPO)
+        self._files = files or {}
         self.raws = {r["number"]: r for r in raws}
         self._comments, self._events, self._prs = comments or {}, events or {}, prs or {}
         self.log = []
@@ -57,6 +58,9 @@ class FakeGitHub(ar.GitHub):
 
     def open_prs(self):
         return list(self._prs.values())
+
+    def pr_files(self, n):
+        return self._files.get(n, [])
 
     def comment(self, n, body):
         self.comments(n).append({"body": body, "created_at": ak.now_utc().isoformat().replace("+00:00", "Z"), "user": BOT})
@@ -215,11 +219,31 @@ class RunReportTest(unittest.TestCase):
             os.unlink(f.name)
 
 
+class GuardNoteTest(unittest.TestCase):
+    def test_guard_changes_are_called_out(self):
+        self.assertEqual(ar.guard_note(["src/app.py", "docs/x.md"]), "")
+        note = ar.guard_note(["kit/managed/scripts/agent/agentkit.py", "stacks/python/guard-patterns", "kit/claude-block.md",
+                              "bin/ao"])
+        self.assertIn("changes guard code", note)
+        for f in ("kit/managed/scripts/agent/agentkit.py", "stacks/python/guard-patterns", "kit/claude-block.md"):
+            self.assertIn(f"`{f}`", note)
+        self.assertNotIn("bin/ao", note)
+        self.assertIn("ao sync", note)
+        self.assertIn("changes guard code", ar.guard_note([".github/workflows/ci.yml"]))
+        self.assertNotIn("ao sync", ar.guard_note([".github/workflows/ci.yml"]))
+
+
 class AfterTest(unittest.TestCase):
     ENV = {"RUN_URL": "https://github.com/me/proj/actions/runs/1", "DEFAULT_BRANCH": "main", "STARTED_AT": "2026-12-09T00:00:00Z"}
 
     def env(self, **kw):
         return dict(self.ENV, **kw)
+
+    def test_a_passing_guard_change_is_flagged_for_the_person(self):
+        gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)}, files={6: ["kit/managed/scripts/agent/agentkit.py"]})
+        verdict = json.dumps(JudgeTest.PASS)
+        ar.after(gh, self.env(MODE="validate", NUMBER="6", AGENT_OUTCOME="success", STRUCTURED=verdict, VERIFY_EXIT="0"))
+        self.assertIn("changes guard code", gh.comments(6)[-1]["body"])
 
     def test_validation_pass_goes_to_the_person(self):
         gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)})

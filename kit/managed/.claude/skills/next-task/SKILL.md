@@ -45,6 +45,7 @@ All GitHub access goes through `scripts/agent/gh-agent` (REST). `gh issue` and `
 - Follow existing patterns. Keep the diff focused, with no drive-by refactors. Add or adjust tests for every behaviour change.
 - Run `scripts/verify` often, and always before committing code. Make small commits with conventional messages.
 - **Never** weaken, skip or delete tests or checks to get green. Never edit guardrail files: `.claude/settings*.json`, `.claude/hooks/`, `.claude/guard-patterns`, `scripts/agent/`, `scripts/verify`, `.github/workflows/`.
+- Where the repo lets you edit the kit's source (`options.guard_exempt` in `.claude/agent-kit.json`; in agent-ops, `kit/` and `stacks/`), change only that source, never the repo's own copies. Don't run `ao sync`: a person syncs after merge. Say in the PR body that the change needs `ao sync` and which files change the guard.
 - If verification still fails after three honest attempts, or the work needs secrets, deploys, real networks or paid services: push your branch, `gh-agent block` with what you tried, and stop.
 
 ## 6. Self-review

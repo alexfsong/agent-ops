@@ -31,9 +31,11 @@ First run (2026-12-09, spec for #4): the spec run worked. It took 7 turns, 37s a
   denied tool call, but its log doesn't say which. `agent-run after` now lists turns, cost and every denial in the
   log and the step summary (kit 1.3.1).
 - **Not checked yet:** 3 to 7. They need a work run and a validate run.
-- **Gap:** in agent-ops, most work touches `kit/managed/scripts/agent/` or `kit/managed/.github/workflows/`. The
-  guard treats both as guardrail paths, so the queue can't build it. The spec skill now says so up front
-  (`Needs a person`).
+- **Gap, closed:** in agent-ops, most work touches `kit/managed/scripts/agent/` or `kit/managed/.github/workflows/`,
+  and the guard blocked both. The owner chose to let agents edit the kit's source: kit option `guard_exempt`
+  (`kit/`, `stacks/`). See DECISIONS.
+- **Open:** a kit PR leaves the repo's own copies behind until `ao sync`, so `scripts/verify`'s drift check fails
+  on it. Letting the check pass while those copies are untouched is a change to a check, so it waits on the owner.
 
 ## Projects
 - dst-syndicate, news-aggregator, montessori: kit 1.2.0 merged. 1.3.0 (the runner) waits for phase 2.

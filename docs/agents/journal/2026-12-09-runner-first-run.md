@@ -8,3 +8,8 @@
   `kit/managed/`. So in agent-ops, kit work can't go through the queue. The spec skill now flags that in the spec.
   Whether agents may edit `kit/managed/` in agent-ops is a guard-rule decision for the owner.
 - Kit 1.3.1.
+- The owner chose to let queue agents edit the kit in agent-ops. Added the `guard_exempt` kit option: agent-ops gets
+  `kit/` and `stacks/`, and the live copies stay guarded. Writing the tests found an older hole, now fixed: a
+  symlink could lead past the guard. The validator and the verdict comment now call out guard changes.
+- I didn't change the drift check in `scripts/verify`: the auto-mode classifier blocked it as loosening a check.
+  It waits on the owner.

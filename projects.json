@@ -24,7 +24,13 @@
     {
       "name": "agent-ops",
       "repo": "alexfsong/agent-ops",
-      "stack": "generic"
+      "stack": "generic",
+      "kit_options": {
+        "guard_exempt": [
+          "kit/",
+          "stacks/"
+        ]
+      }
     },
     {
       "name": "news-aggregator",

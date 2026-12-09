@@ -81,6 +81,9 @@ class GitHub:
     def issue(self, n: int) -> dict:
         return ak.api("GET", f"repos/{self.repo}/issues/{n}")
 
+    def pr_files(self, n: int) -> list[str]:
+        return [f["filename"] for f in ak.api_list(f"repos/{self.repo}/pulls/{n}/files")]
+
     def open_prs(self) -> list[dict]:
         return ak.api_list(f"repos/{self.repo}/pulls", {"state": "open"})
 
@@ -207,6 +210,24 @@ def run_report(execution_file: str) -> list[str]:
         inp = json.dumps(d.get("tool_input", {}), separators=(",", ":"))
         lines.append(f"denied {d.get('tool_name', '?')}: {inp[:200]}")
     return lines
+
+
+# Files that decide what agents may do, wherever they are: the live guardrails, the kit's copies of them
+# (agent-ops lets agents edit those by PR) and the rules shipped in CLAUDE.md and settings.
+GUARD_SOURCE_RE = re.compile(ak.KIT_PATH_RE.pattern + r"|(?:^|/)guard-patterns$|^stacks/[^/]+/settings\.json$"
+                             r"|^kit/settings\.base\.json$|^kit/claude-block\.md$")
+
+
+def guard_note(files: list[str]) -> str:
+    """A warning for the reviewer when a PR changes guard code, which reaches every project once synced."""
+    hits = [f for f in files if GUARD_SOURCE_RE.search(f)]
+    if not hits:
+        return ""
+    shown = "\n".join(f"- `{f}`" for f in hits[:20]) + ("\n- …" if len(hits) > 20 else "")
+    return ("\n\n**⚠️ This PR changes guard code**: what agents are allowed to do. The validator checked it against "
+            "the spec, but read these files yourself before merging:\n" + shown +
+            ("\n\nKit changes take effect only after `ao sync`, in this repo and in each project." if any(
+                f.startswith(("kit/", "stacks/")) for f in hits) else ""))
 
 
 def labels_of(raw: dict) -> set:
@@ -343,7 +364,7 @@ def after(gh: GitHub, env: dict) -> list[str]:
             failed(("agent:fix",), [], "to validate this PR")
             return did
         final = judge(v, verify_ok)
-        gh.comment(n, verdict_comment(v, verify_ok, final, run_url))
+        gh.comment(n, verdict_comment(v, verify_ok, final, run_url) + guard_note(gh.pr_files(n)))
         if final == "pass":
             gh.ready_for_review(n)
             gh.label(n, add=["agent:review"], remove=["agent:validate", "agent:wip"])

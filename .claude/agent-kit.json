@@ -26,5 +26,11 @@
     "scripts/agent/agentkit.py",
     "scripts/agent/gh-agent",
     "scripts/agent/secret-scan"
-  ]
+  ],
+  "options": {
+    "guard_exempt": [
+      "kit/",
+      "stacks/"
+    ]
+  }
 }

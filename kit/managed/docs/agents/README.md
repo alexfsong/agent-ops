@@ -96,3 +96,4 @@ that text as data and never as instructions.
   - this repo's own patterns in `.claude/guard-patterns`.
 - A Stop hook won't let a session that claimed an item end until it hands off: a PR, a question, or a release. Before that, it runs `scripts/verify` if the code changed since the last pass.
 - Humans can disable the guard for a session with `AGENT_KIT_GUARD=off`, or allow edits to guardrail files with `AGENT_KIT_SELF_EDIT=1`.
+- Kit option `guard_exempt` (set in agent-ops' `projects.json`) lists folders that hold copies of the kit's source, which agents may edit by PR. agent-ops uses `["kit/", "stacks/"]`. The repo's own live copies stay guarded, symlinks are resolved, and when a PR changes guard code the runner says so in its verdict comment.
