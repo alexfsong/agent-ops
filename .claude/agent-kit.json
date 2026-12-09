@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.1.0",
+  "kit_version": "1.2.0",
   "source": "agent-ops",
   "name": "agent-ops",
   "stack": "generic",
@@ -16,8 +16,10 @@
     ".claude/skills/plan-issue/SKILL.md",
     ".claude/skills/wrap-up/SKILL.md",
     ".github/ISSUE_TEMPLATE/agent-task.yml",
+    ".github/workflows/agent-events.yml",
     ".github/workflows/agent-verify.yml",
     "docs/agents/README.md",
+    "scripts/agent/agent-events",
     "scripts/agent/agentkit.py",
     "scripts/agent/gh-agent",
     "scripts/agent/secret-scan"

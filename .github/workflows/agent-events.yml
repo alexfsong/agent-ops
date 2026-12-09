@@ -1,0 +1,41 @@
+# Phone pushes and one-tap dispatch for the agent queue: scripts/agent/agent-events explains what each event does.
+# Managed by agent-ops: edit the template there, then `ao sync`.
+# Secrets (each optional; set them with `ao secrets` in agent-ops):
+#   AGENT_NTFY_URL (+ AGENT_NTFY_TOKEN)             pushes: blocked, PR ready, CI failing, started, proposed
+#   AGENT_ROUTINE_FIRE_URL + AGENT_ROUTINE_TOKEN    label an issue agent:now (or a PR agent:fix) to start the worker routine
+# The script always comes from the default branch, never from a PR, and no event text reaches a shell.
+name: agent-events
+on:
+  issues:
+    types: [labeled]
+  pull_request_target:  # runs this file as it is on the default branch, so a PR can't change what gets the secrets
+    types: [labeled]
+  workflow_run:
+    workflows: [agent-verify]
+    types: [completed]
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+jobs:
+  event:
+    # Only the events that do something start a runner (a skipped job costs no minutes).
+    if: >-
+      (github.event_name == 'issues' && contains(fromJSON('["agent:now","agent:blocked","agent:proposed","agent:wip"]'), github.event.label.name))
+      || (github.event_name == 'pull_request_target' && contains(fromJSON('["agent:fix","agent:review","agent:blocked","agent:wip"]'), github.event.label.name))
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && startsWith(github.event.workflow_run.head_branch, 'claude/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/agent
+          persist-credentials: false
+      - run: python3 scripts/agent/agent-events
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGENT_NTFY_URL: ${{ secrets.AGENT_NTFY_URL }}
+          AGENT_NTFY_TOKEN: ${{ secrets.AGENT_NTFY_TOKEN }}
+          AGENT_ROUTINE_FIRE_URL: ${{ secrets.AGENT_ROUTINE_FIRE_URL }}
+          AGENT_ROUTINE_TOKEN: ${{ secrets.AGENT_ROUTINE_TOKEN }}

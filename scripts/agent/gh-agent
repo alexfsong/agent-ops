@@ -33,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agentkit as ak  # noqa: E402
 
-FOOTER_TAG = "<!-- agent-kit -->"
+FOOTER_TAG = ak.FOOTER_TAG
 
 
 def _root() -> Path:
@@ -171,7 +171,7 @@ def cmd_label(a):
 def cmd_block(a):
     root, repo = _root(), ak.repo_slug()
     text = a.question if a.question != "-" else sys.stdin.read()
-    body = (f"### 🤖 Blocked: needs a human\n\n{text.strip()}\n\n"
+    body = (f"{ak.BLOCK_HEADER}\n\n{text.strip()}\n\n"
             "_To send it back: answer here, remove `agent:blocked`, and add `agent:ready` (or `agent:now`)._")
     ak.comment(repo, a.number, body + _footer())
     ak.add_labels(repo, a.number, ["agent:blocked"])
