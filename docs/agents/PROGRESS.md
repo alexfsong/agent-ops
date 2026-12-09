@@ -24,6 +24,17 @@ The workflow assumes these; the first real run on agent-ops confirms each one:
 6. Marking a PR ready (GraphQL) and starting the next run (`workflow_dispatch`) work with `GITHUB_TOKEN`.
 7. What a usage-limit failure looks like in the execution file (`LIMIT_RE` in `agent-run`).
 
+First run (2026-12-09, spec for #4): the spec run worked. It took 7 turns, 37s and $0.17 (API-equivalent), on Sonnet 5.5, the action's default. What it showed:
+- **2: half confirmed.** `gh-agent` is signed in, the spec was posted as `claude[bot]`, and the labels moved to
+  `agent:proposed` and `size:s`.
+- **1: likely, not seen.** The action loads the `project` setting sources, so the hooks should run. There was one
+  denied tool call, but its log doesn't say which. `agent-run after` now lists turns, cost and every denial in the
+  log and the step summary (kit 1.3.1).
+- **Not checked yet:** 3 to 7. They need a work run and a validate run.
+- **Gap:** in agent-ops, most work touches `kit/managed/scripts/agent/` or `kit/managed/.github/workflows/`. The
+  guard treats both as guardrail paths, so the queue can't build it. The spec skill now says so up front
+  (`Needs a person`).
+
 ## Projects
 - dst-syndicate, news-aggregator, montessori: kit 1.2.0 merged. 1.3.0 (the runner) waits for phase 2.
 - news-aggregator: `allow_default_push: digests/**, state/**`. Its digest routine pushes from inside the CLI (the

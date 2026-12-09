@@ -190,6 +190,31 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(ar.judge(None, True), "fail")
 
 
+class RunReportTest(unittest.TestCase):
+    def test_turns_cost_and_denials(self):
+        data = [{"type": "system", "subtype": "init"},
+                {"type": "result", "subtype": "success", "num_turns": 7, "duration_ms": 37049, "total_cost_usd": 0.172,
+                 "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "ao sync x"}}]}]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+        try:
+            lines = ar.run_report(f.name)
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(lines[0], "turns 7 · 37s · $0.17 API-equivalent · success")
+        self.assertEqual(lines[1], 'denied Bash: {"command":"ao sync x"}')
+
+    def test_missing_or_odd_files_report_nothing(self):
+        self.assertEqual(ar.run_report(""), [])
+        self.assertEqual(ar.run_report("/nonexistent.json"), [])
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            f.write('{"result": "not a list"}')
+        try:
+            self.assertEqual(ar.run_report(f.name), [])
+        finally:
+            os.unlink(f.name)
+
+
 class AfterTest(unittest.TestCase):
     ENV = {"RUN_URL": "https://github.com/me/proj/actions/runs/1", "DEFAULT_BRANCH": "main", "STARTED_AT": "2026-12-09T00:00:00Z"}
 

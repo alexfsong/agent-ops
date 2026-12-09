@@ -191,6 +191,24 @@ def hit_usage_limit(execution_file: str) -> bool:
     return bool(LIMIT_RE.search(text))
 
 
+def run_report(execution_file: str) -> list[str]:
+    """Turns, cost and denied tool calls from the agent's execution file, for the log and step summary."""
+    try:
+        data = json.loads(Path(execution_file).read_text(errors="replace")) if execution_file else []
+    except (OSError, ValueError):
+        return []
+    result = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), None) \
+        if isinstance(data, list) else None
+    if not result:
+        return []
+    lines = [f"turns {result.get('num_turns', '?')} · {result.get('duration_ms', 0) // 1000}s · "
+             f"${result.get('total_cost_usd', 0):.2f} API-equivalent · {result.get('subtype', '')}"]
+    for d in result.get("permission_denials") or []:
+        inp = json.dumps(d.get("tool_input", {}), separators=(",", ":"))
+        lines.append(f"denied {d.get('tool_name', '?')}: {inp[:200]}")
+    return lines
+
+
 def labels_of(raw: dict) -> set:
     return {lb["name"] for lb in raw.get("labels", [])}
 
@@ -376,6 +394,13 @@ def main(argv: list[str]) -> int:
         write_outputs(out)
         print(f"agent-run: {out['mode']} {out.get('number', '')} · {out['reason']}")
         return 0
+    report = run_report(os.environ.get("EXECUTION_FILE", ""))
+    for line in report:
+        print("agent-run: " + line)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and report:
+        with open(summary, "a") as fh:
+            fh.write("\n".join(f"- {line}" for line in report) + "\n")
     did = after(gh, dict(os.environ))
     print("agent-run: " + ("; ".join(did) if did else "nothing to hand off"))
     return 0

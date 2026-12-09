@@ -1,0 +1,10 @@
+# 2026-12-09: the runner's first run
+
+- The runner's first live run wrote a spec for #4 ("Retire the worker routines") in 7 turns and 37s, on Sonnet 5.5.
+  The spec was good: 9 testable criteria, each with a grep or test as evidence.
+- One tool call was denied, but the log doesn't say which. `agent-run after` now writes the turns, the cost and each
+  denied call to the log and the step summary.
+- Gap: the guard blocks writes to any path containing `scripts/agent/` or `.github/workflows/`, and that includes
+  `kit/managed/`. So in agent-ops, kit work can't go through the queue. The spec skill now flags that in the spec.
+  Whether agents may edit `kit/managed/` in agent-ops is a guard-rule decision for the owner.
+- Kit 1.3.1.

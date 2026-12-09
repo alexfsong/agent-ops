@@ -51,6 +51,12 @@ else could check the result.
    - The tasks are in build order.
    - Nothing in the approach goes beyond the goal.
    - A criterion that changes behaviour comes with a test.
+
+   **Guardrail paths.** An agent can't write any path that contains `scripts/agent/`, `.github/workflows/`,
+   `.claude/hooks/` or `scripts/verify`, or any `.claude/settings*.json` or `.claude/guard-patterns`. That
+   includes copies such as `kit/managed/scripts/agent/`. The guard hook blocks them. If the approach must change
+   one, the queue can't build it. Start the spec with the line `**Needs a person:** touches <paths>, so build it in
+   a steered session (label agent:human-only), not the queue.` Or split off the part that doesn't touch them.
 5. **Size l: split it.** Don't spec the whole thing. Post the split as the spec, with a one-line goal for each part.
    Create each part with `scripts/agent/gh-agent new --title "…" --body-file <file> --label agent:spec`, so that each
    one gets its own spec.
