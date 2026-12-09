@@ -34,8 +34,9 @@ def raw(n, labels, kind="issue", body="", created="2026-12-01T00:00:00Z", update
 
 
 class FakeGitHub(ar.GitHub):
-    def __init__(self, raws, comments=None, events=None, prs=None):
+    def __init__(self, raws, comments=None, events=None, prs=None, files=None):
         super().__init__(REPO)
+        self._files = files or {}
         self.raws = {r["number"]: r for r in raws}
         self._comments, self._events, self._prs = comments or {}, events or {}, prs or {}
         self.log = []
@@ -57,6 +58,9 @@ class FakeGitHub(ar.GitHub):
 
     def open_prs(self):
         return list(self._prs.values())
+
+    def pr_files(self, n):
+        return self._files.get(n, [])
 
     def comment(self, n, body):
         self.comments(n).append({"body": body, "created_at": ak.now_utc().isoformat().replace("+00:00", "Z"), "user": BOT})
@@ -190,11 +194,64 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(ar.judge(None, True), "fail")
 
 
+class RunReportTest(unittest.TestCase):
+    def test_turns_cost_and_denials(self):
+        data = [{"type": "system", "subtype": "init"},
+                {"type": "result", "subtype": "success", "num_turns": 7, "duration_ms": 37049, "total_cost_usd": 0.172,
+                 "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "ao sync x"}}]}]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump(data, f)
+        try:
+            lines = ar.run_report(f.name)
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(lines[0], "turns 7 · 37s · $0.17 API-equivalent · success")
+        self.assertEqual(lines[1], 'denied Bash: {"command":"ao sync x"}')
+
+    def test_missing_or_odd_files_report_nothing(self):
+        self.assertEqual(ar.run_report(""), [])
+        self.assertEqual(ar.run_report("/nonexistent.json"), [])
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            f.write('{"result": "not a list"}')
+        try:
+            self.assertEqual(ar.run_report(f.name), [])
+        finally:
+            os.unlink(f.name)
+
+
+class GuardNoteTest(unittest.TestCase):
+    def test_guard_changes_are_called_out(self):
+        self.assertEqual(ar.guard_note(["src/app.py", "docs/x.md"]), "")
+        note = ar.guard_note(["kit/managed/scripts/agent/agentkit.py", "stacks/python/guard-patterns", "kit/claude-block.md",
+                              "bin/ao"])
+        self.assertIn("changes guard code", note)
+        for f in ("kit/managed/scripts/agent/agentkit.py", "stacks/python/guard-patterns", "kit/claude-block.md"):
+            self.assertIn(f"`{f}`", note)
+        self.assertNotIn("bin/ao", note)
+        self.assertIn("ao sync", note)
+        self.assertIn("changes guard code", ar.guard_note([".github/workflows/ci.yml"]))
+        self.assertNotIn("ao sync", ar.guard_note([".github/workflows/ci.yml"]))
+
+
+class SendBackTest(unittest.TestCase):
+    def test_each_kind_of_item_goes_back_to_the_right_step(self):
+        self.assertIn("add `agent:spec`", ak.send_back(raw(4, ["agent:spec", "agent:blocked"])))
+        self.assertIn("add `agent:spec`", ak.send_back(raw(4, ["agent:needs-plan"])))
+        self.assertIn("add `agent:ready`", ak.send_back(raw(4, ["agent:wip"])))
+        self.assertIn("add `agent:fix`", ak.send_back(raw(6, ["agent:validate"], "pr")))
+
+
 class AfterTest(unittest.TestCase):
     ENV = {"RUN_URL": "https://github.com/me/proj/actions/runs/1", "DEFAULT_BRANCH": "main", "STARTED_AT": "2026-12-09T00:00:00Z"}
 
     def env(self, **kw):
         return dict(self.ENV, **kw)
+
+    def test_a_passing_guard_change_is_flagged_for_the_person(self):
+        gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)}, files={6: ["kit/managed/scripts/agent/agentkit.py"]})
+        verdict = json.dumps(JudgeTest.PASS)
+        ar.after(gh, self.env(MODE="validate", NUMBER="6", AGENT_OUTCOME="success", STRUCTURED=verdict, VERIFY_EXIT="0"))
+        self.assertIn("changes guard code", gh.comments(6)[-1]["body"])
 
     def test_validation_pass_goes_to_the_person(self):
         gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)})
@@ -256,6 +313,15 @@ class AfterTest(unittest.TestCase):
         gh = FakeGitHub([raw(4, ["agent:proposed"])])
         gh._comments[4] = [{"body": ak.SPEC_TAG + "\n…", "created_at": "2026-12-09T01:00:00Z"}]
         self.assertEqual(ar.after(gh, self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="success")), ["spec posted"])
+
+    def test_a_spec_that_fails_twice_goes_back_to_the_spec_writer(self):
+        gh = FakeGitHub([raw(4, ["agent:spec"])])
+        e = self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="failure")
+        self.assertEqual(ar.after(gh, e), ["released for a retry"])
+        self.assertEqual(ar.after(gh, e), ["escalated"])
+        self.assertEqual(gh.labels(4), {"agent:blocked"}, "agent:spec comes off, so adding it again starts a run")
+        self.assertIn("add `agent:spec`", gh.comments(4)[-1]["body"])
+        self.assertNotIn("agent:ready", gh.comments(4)[-1]["body"])
 
     def test_an_old_spec_doesnt_count(self):
         gh = FakeGitHub([raw(4, ["agent:spec"])])

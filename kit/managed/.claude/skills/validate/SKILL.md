@@ -30,6 +30,11 @@ Never edit, commit or push. Never merge, close or relabel anything: the runner a
    - nothing changed outside the spec's scope (changes made in passing count against the PR);
    - no guardrail files were edited: `.claude/settings*.json`, `.claude/hooks/`, `.claude/guard-patterns`,
      `scripts/agent/`, `scripts/verify`, `.github/workflows/`;
+   - **guard code**: a repo may let agents edit the kit's source (`options.guard_exempt` in
+     `.claude/agent-kit.json`; in agent-ops, `kit/` and `stacks/`). Changes there decide what agents may do in every
+     project. So any change that loosens a guard is a blocking finding unless a criterion asks for exactly that
+     change. That includes a check that allows more, a pattern removed or narrowed, a wider permission or workflow
+     trigger, or a rule dropped from `kit/claude-block.md`. Name each change that affects the guard in your summary;
    - no secrets and no debugging leftovers;
    - the PR body maps each criterion to its evidence, and what it claims is true.
 6. **Verdict.**

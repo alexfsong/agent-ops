@@ -83,6 +83,50 @@ class AllowDefaultPushTest(unittest.TestCase):
         self.assertTrue(ak.check_path(str(self.repo / ".claude" / "agent-kit.json"), True))
 
 
+class GuardExemptTest(unittest.TestCase):
+    """agent-ops lets agents edit the kit's source (kit/, stacks/) by PR; its own live copies stay guarded."""
+
+    def setUp(self):
+        self.repo = Path(tempfile.mkdtemp())
+        sh("git", "init", "-q", str(self.repo), cwd=self.repo)
+        (self.repo / ".claude").mkdir()
+        (self.repo / "kit" / "managed" / "scripts" / "agent").mkdir(parents=True)
+
+    def options(self, opts):
+        (self.repo / ".claude" / "agent-kit.json").write_text(json.dumps({"kit_version": "x", "options": opts}))
+
+    def write(self, rel):
+        return ak.check_tool("Write", {"file_path": str(self.repo / rel)}, str(self.repo), str(self.repo))
+
+    def bash(self, cmd):
+        return ak.check_tool("Bash", {"command": cmd}, str(self.repo), str(self.repo))
+
+    def test_without_the_option_kit_copies_are_guarded(self):
+        self.assertTrue(self.write("kit/managed/scripts/agent/agentkit.py"))
+
+    def test_exempt_folders_are_writable_and_live_copies_are_not(self):
+        self.options({"guard_exempt": ["kit/", "stacks/"]})
+        for rel in ("kit/managed/scripts/agent/agentkit.py", "kit/managed/.github/workflows/agent-run.yml",
+                    "kit/managed/.claude/hooks/kit/guard.py", "stacks/python/guard-patterns"):
+            self.assertIsNone(self.write(rel), rel)
+        for rel in ("scripts/agent/agentkit.py", ".github/workflows/agent-run.yml", ".claude/hooks/kit/guard.py",
+                    ".claude/settings.json", ".claude/agent-kit.json", "scripts/verify"):
+            self.assertTrue(self.write(rel), rel)
+        self.assertIsNone(self.bash("sed -i s/a/b/ kit/managed/scripts/agent/gh-agent"))
+        self.assertIsNone(self.bash("git mv kit/managed/scripts/agent/a kit/managed/scripts/agent/b"))
+        self.assertTrue(self.bash("cp kit/managed/scripts/agent/gh-agent scripts/agent/gh-agent"))
+        self.assertTrue(self.bash("echo x > scripts/agent/gh-agent"))
+
+    def test_the_exemption_cant_reach_live_copies(self):
+        self.options({"guard_exempt": ["kit/", ".claude", "scripts", "../x"]})
+        self.assertTrue(self.write(".claude/hooks/kit/guard.py"))
+        self.assertTrue(self.write("scripts/agent/agentkit.py"), "a root folder can't exempt the live copies")
+        self.assertTrue(self.write("kit/../scripts/agent/agentkit.py"))
+        (self.repo / "kit" / "link").symlink_to(self.repo / "scripts", target_is_directory=True)
+        (self.repo / "scripts" / "agent").mkdir(parents=True)
+        self.assertTrue(self.write("kit/link/agent/agentkit.py"), "a symlink out of kit/ is still guarded")
+
+
 class QuietSessionStartTest(unittest.TestCase):
     def run_hook(self, options):
         tmp = Path(tempfile.mkdtemp())

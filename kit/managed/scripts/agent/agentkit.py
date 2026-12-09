@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1.3.0"
+KIT_VERSION = "1.3.1"
 API_TIMEOUT = int(os.environ.get("AGENTKIT_API_TIMEOUT", "60"))
 STALE_WIP_HOURS = 24
 
@@ -357,6 +357,19 @@ def ci_state(repo: str, sha: str) -> str:
 # --------------------------------------------------------------------------- agent trail on an item
 FOOTER_TAG = "<!-- agent-kit -->"  # gh-agent puts it on every comment it writes
 BLOCK_HEADER = "### 🤖 Blocked: needs a human"
+
+
+def send_back(raw: dict) -> str:
+    """How a person sends a blocked item back, as the footer of the block comment. A spec question goes back to the
+    spec writer (agent:spec), never to agent:ready, which would build from an older spec."""
+    names = {lb["name"] for lb in raw.get("labels", [])}
+    if "pull_request" in raw:
+        how = "add `agent:fix`"
+    elif names & set(SPEC_LABELS):
+        how = "add `agent:spec` to get a new spec"
+    else:
+        how = "add `agent:ready` (or `agent:now`)"
+    return f"_To send it back: answer here, remove `agent:blocked`, and {how}._"
 SESSION_URL_RE = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")  # the footer wraps it in _italics_
 
 
@@ -461,6 +474,11 @@ SECRET_PATH_RE = re.compile(
 SECRET_VAR_RE = re.compile(r"\$\{?[A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|APIKEY|MNEMONIC|SEED_PHRASE)[A-Za-z0-9_]*\}?", re.I)
 KIT_PATH_RE = re.compile(
     r"(?:^|/)(?:\.claude/(?:settings(?:\.local)?\.json$|hooks(?:/|$)|guard-patterns$|agent-kit\.json$)"
+    r"|scripts/agent(?:/|$)|scripts/verify$|\.github/workflows(?:/|$))"
+)
+# The same files, at the repo's root: the live copies the guard and hooks run from. Never exempt.
+LIVE_KIT_PATH_RE = re.compile(
+    r"^(?:\.claude/(?:settings(?:\.local)?\.json$|hooks(?:/|$)|guard-patterns$|agent-kit\.json$)"
     r"|scripts/agent(?:/|$)|scripts/verify$|\.github/workflows(?:/|$))"
 )
 _SAFE_SECRET_CMDS = {"ls", "test", "[", "[[", "stat", "echo", "printf", "touch", "mkdir"}
@@ -665,28 +683,50 @@ def guard_pattern_files(project_dir: str | None, cwd: str | None) -> list[Path]:
     return files
 
 
-def check_bash(cmd: str, cwd: str, patterns=()) -> str | None:
+def is_guardrail(path: str, cwd: str | None = None, root=None) -> bool:
+    """True for a guardrail file. Kit option guard_exempt (["kit/", "stacks/"] in agent-ops) lists folders that
+    hold copies of the kit's source, which agents may edit by PR; the repo's own live copies always stay guarded.
+    Symlinks are resolved, so a link can't lead past the guard."""
+    if not path:
+        return False
+    base_dir = root or os.environ.get("CLAUDE_PROJECT_DIR") or (repo_root(cwd) if cwd else None)
+    if not base_dir:
+        return bool(KIT_PATH_RE.search(path))
+    base = os.path.realpath(str(base_dir))
+    full = os.path.realpath(os.path.join(cwd or base, os.path.expanduser(path)))
+    rel = os.path.relpath(full, base).replace(os.sep, "/")
+    inside = not (rel == ".." or rel.startswith("../"))
+    if inside and LIVE_KIT_PATH_RE.search(rel):
+        return True
+    if not (KIT_PATH_RE.search(path) or KIT_PATH_RE.search(full)):
+        return False
+    exempt = [str(e).strip("/") for e in kit_options(base).get("guard_exempt") or []]
+    exempt = [e for e in exempt if e and not e.startswith(".") and ".." not in e.split("/")]
+    return not (inside and any(rel == e or rel.startswith(e + "/") for e in exempt))
+
+
+def check_bash(cmd: str, cwd: str, patterns=(), root=None) -> str | None:
     if PIPE_SHELL_RE.search(cmd):
         return "Don't pipe downloads into a shell."
     raw = strip_heredocs(cmd)
     for rx, why in patterns:
         if rx.search(raw):
             return why
-    return _check_segments(split_segments(cmd), cwd, depth=0)
+    return _check_segments(split_segments(cmd), cwd, depth=0, root=root)
 
 
-def _check_segments(segs, cwd: str, depth: int) -> str | None:
+def _check_segments(segs, cwd: str, depth: int, root=None) -> str | None:
     for seg in segs:
         first = os.path.basename(seg[0])
         joined = " ".join(seg)
         if first in ("bash", "sh", "zsh", "dash") and "-c" in seg and depth < 2:
             i = seg.index("-c")
             if i + 1 < len(seg):
-                r = _check_segments(split_segments(seg[i + 1]), cwd, depth + 1)
+                r = _check_segments(split_segments(seg[i + 1]), cwd, depth + 1, root)
                 if r:
                     return r
         if first == "eval" and depth < 2:
-            r = _check_segments(split_segments(" ".join(seg[1:])), cwd, depth + 1)
+            r = _check_segments(split_segments(" ".join(seg[1:])), cwd, depth + 1, root)
             if r:
                 return r
         if DEPLOY_RE.search(joined):
@@ -700,7 +740,7 @@ def _check_segments(segs, cwd: str, depth: int) -> str | None:
                     return r
             if sub == "add" and any(SECRET_PATH_RE.search(a) for a in args):
                 return "Don't commit secret files."
-            if sub in ("rm", "mv") and any(KIT_PATH_RE.search(a) for a in args) and not _self_edit_ok():
+            if sub in ("rm", "mv") and any(is_guardrail(a, where, root) for a in args) and not _self_edit_ok():
                 return _KIT_MSG
         if first == "gh":
             r = _check_gh(seg)
@@ -732,7 +772,7 @@ def _check_segments(segs, cwd: str, depth: int) -> str | None:
             for i, t in enumerate(seg):
                 if t in (">", ">>", ">|", "&>", "&>>", "1>", "2>") and i + 1 < len(seg):
                     targets.append(seg[i + 1])
-            if any(KIT_PATH_RE.search(t) for t in targets):
+            if any(is_guardrail(t, cwd, root) for t in targets):
                 return _KIT_MSG
     return None
 
@@ -745,12 +785,12 @@ def _self_edit_ok() -> bool:
     return os.environ.get("AGENT_KIT_SELF_EDIT") == "1"
 
 
-def check_path(path: str, writing: bool) -> str | None:
+def check_path(path: str, writing: bool, cwd: str | None = None, root=None) -> str | None:
     if not path:
         return None
     if SECRET_PATH_RE.search(path):
         return f"Don't {'write' if writing else 'read'} secret files ({path})."
-    if writing and KIT_PATH_RE.search(path) and not _self_edit_ok():
+    if writing and is_guardrail(path, cwd, root) and not _self_edit_ok():
         return _KIT_MSG
     return None
 
@@ -761,10 +801,10 @@ def check_tool(tool: str, tool_input: dict, cwd: str, project_dir: str | None) -
         return None
     if tool == "Bash":
         pats = load_guard_patterns(guard_pattern_files(project_dir, cwd))
-        return check_bash(tool_input.get("command", ""), cwd, pats)
+        return check_bash(tool_input.get("command", ""), cwd, pats, root=project_dir)
     if tool in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit"):
         path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        return check_path(path, writing=tool != "Read")
+        return check_path(path, writing=tool != "Read", cwd=cwd, root=project_dir)
     return None
 
 

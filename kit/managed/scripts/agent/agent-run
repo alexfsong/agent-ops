@@ -81,6 +81,9 @@ class GitHub:
     def issue(self, n: int) -> dict:
         return ak.api("GET", f"repos/{self.repo}/issues/{n}")
 
+    def pr_files(self, n: int) -> list[str]:
+        return [f["filename"] for f in ak.api_list(f"repos/{self.repo}/pulls/{n}/files")]
+
     def open_prs(self) -> list[dict]:
         return ak.api_list(f"repos/{self.repo}/pulls", {"state": "open"})
 
@@ -191,6 +194,42 @@ def hit_usage_limit(execution_file: str) -> bool:
     return bool(LIMIT_RE.search(text))
 
 
+def run_report(execution_file: str) -> list[str]:
+    """Turns, cost and denied tool calls from the agent's execution file, for the log and step summary."""
+    try:
+        data = json.loads(Path(execution_file).read_text(errors="replace")) if execution_file else []
+    except (OSError, ValueError):
+        return []
+    result = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), None) \
+        if isinstance(data, list) else None
+    if not result:
+        return []
+    lines = [f"turns {result.get('num_turns', '?')} · {result.get('duration_ms', 0) // 1000}s · "
+             f"${result.get('total_cost_usd', 0):.2f} API-equivalent · {result.get('subtype', '')}"]
+    for d in result.get("permission_denials") or []:
+        inp = json.dumps(d.get("tool_input", {}), separators=(",", ":"))
+        lines.append(f"denied {d.get('tool_name', '?')}: {inp[:200]}")
+    return lines
+
+
+# Files that decide what agents may do, wherever they are: the live guardrails, the kit's copies of them
+# (agent-ops lets agents edit those by PR) and the rules shipped in CLAUDE.md and settings.
+GUARD_SOURCE_RE = re.compile(ak.KIT_PATH_RE.pattern + r"|(?:^|/)guard-patterns$|^stacks/[^/]+/settings\.json$"
+                             r"|^kit/settings\.base\.json$|^kit/claude-block\.md$")
+
+
+def guard_note(files: list[str]) -> str:
+    """A warning for the reviewer when a PR changes guard code, which reaches every project once synced."""
+    hits = [f for f in files if GUARD_SOURCE_RE.search(f)]
+    if not hits:
+        return ""
+    shown = "\n".join(f"- `{f}`" for f in hits[:20]) + ("\n- …" if len(hits) > 20 else "")
+    return ("\n\n**⚠️ This PR changes guard code**: what agents are allowed to do. The validator checked it against "
+            "the spec, but read these files yourself before merging:\n" + shown +
+            ("\n\nKit changes take effect only after `ao sync`, in this repo and in each project." if any(
+                f.startswith(("kit/", "stacks/")) for f in hits) else ""))
+
+
 def labels_of(raw: dict) -> set:
     return {lb["name"] for lb in raw.get("labels", [])}
 
@@ -251,9 +290,10 @@ def push(title: str, message: str, url: str, priority: str = "default", tags: st
 
 
 def escalate(gh: GitHub, n: int, url: str, why: str, remove=()) -> None:
-    gh.label(n, add=["agent:blocked"], remove=["agent:wip", "agent:now", "agent:ready", "agent:fix", "agent:validate", *remove])
-    gh.comment(n, f"{ak.BLOCK_HEADER}\n\n{why}\n\n_To send it back: comment what to change, remove `agent:blocked`, and add "
-                  f"`agent:ready` (an issue) or `agent:fix` (a PR)._")
+    hint = ak.send_back(gh.issue(n))  # before the labels change: it reads agent:spec
+    gh.label(n, add=["agent:blocked"], remove=["agent:wip", "agent:now", "agent:ready", "agent:fix", "agent:validate",
+                                               *ak.SPEC_LABELS, *remove])
+    gh.comment(n, f"{ak.BLOCK_HEADER}\n\n{why}\n\n{hint}")
     push(f"⛔ needs you: #{n}", why, url, "high", "no_entry")
 
 
@@ -325,7 +365,7 @@ def after(gh: GitHub, env: dict) -> list[str]:
             failed(("agent:fix",), [], "to validate this PR")
             return did
         final = judge(v, verify_ok)
-        gh.comment(n, verdict_comment(v, verify_ok, final, run_url))
+        gh.comment(n, verdict_comment(v, verify_ok, final, run_url) + guard_note(gh.pr_files(n)))
         if final == "pass":
             gh.ready_for_review(n)
             gh.label(n, add=["agent:review"], remove=["agent:validate", "agent:wip"])
@@ -376,6 +416,13 @@ def main(argv: list[str]) -> int:
         write_outputs(out)
         print(f"agent-run: {out['mode']} {out.get('number', '')} · {out['reason']}")
         return 0
+    report = run_report(os.environ.get("EXECUTION_FILE", ""))
+    for line in report:
+        print("agent-run: " + line)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and report:
+        with open(summary, "a") as fh:
+            fh.write("\n".join(f"- {line}" for line in report) + "\n")
     did = after(gh, dict(os.environ))
     print("agent-run: " + ("; ".join(did) if did else "nothing to hand off"))
     return 0

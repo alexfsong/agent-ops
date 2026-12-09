@@ -2,6 +2,16 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-09 · **In agent-ops, queue agents may edit the kit's source (`kit/`, `stacks/`); the owner's PR
+  review is the check.** Nearly all agent-ops work is kit work, and the guard blocked it all, so the queue was
+  useless here. The repo's own live copies (`scripts/agent/`, `.github/workflows/`, `.claude/…`) stay guarded,
+  symlinks are resolved, and the exemption can't name a root folder. The validator treats any loosening of a guard as
+  blocking unless a criterion asks for it. The verdict comment lists every file in the PR that affects the guard.
+  Changes take effect only after a person runs `ao sync`. So `scripts/verify` lets kit drift pass, with a note,
+  while a branch leaves the repo's own copies untouched; a branch that changes them must match the kit exactly.
+  Alternative: build kit work only in steered sessions.
+  The cost of this choice is that an agent can propose weakening the guard shipped to every project, and only
+  review catches it.
 - 2026-12-09 · **Queue work runs on GitHub Actions; steering happens in Claude cloud sessions; routines are dropped.**
   Industry practice is: an issue goes to an agent, the agent opens a draft PR, and a person reviews it. Each
   practice below replaces a piece of the old setup:

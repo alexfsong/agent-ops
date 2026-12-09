@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.3.0",
+  "kit_version": "1.3.1",
   "source": "agent-ops",
   "name": "agent-ops",
   "stack": "generic",
@@ -26,5 +26,11 @@
     "scripts/agent/agentkit.py",
     "scripts/agent/gh-agent",
     "scripts/agent/secret-scan"
-  ]
+  ],
+  "options": {
+    "guard_exempt": [
+      "kit/",
+      "stacks/"
+    ]
+  }
 }

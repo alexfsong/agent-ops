@@ -185,11 +185,12 @@ def cmd_label(a):
 def cmd_block(a):
     root, repo = _root(), ak.repo_slug()
     text = a.question if a.question != "-" else sys.stdin.read()
-    body = (f"{ak.BLOCK_HEADER}\n\n{text.strip()}\n\n"
-            "_To send it back: answer here, remove `agent:blocked`, and add `agent:ready` (or `agent:now`)._")
+    raw = ak.api("GET", f"repos/{repo}/issues/{a.number}")
+    body = f"{ak.BLOCK_HEADER}\n\n{text.strip()}\n\n{ak.send_back(raw)}"
     ak.comment(repo, a.number, body + _footer())
     ak.add_labels(repo, a.number, ["agent:blocked"])
-    ak.remove_labels(repo, a.number, ["agent:wip", "agent:now", "agent:ready"])
+    # agent:spec comes off too, so that adding it again starts the runner (GitHub fires only on a new label)
+    ak.remove_labels(repo, a.number, ["agent:wip", "agent:now", "agent:ready", *ak.SPEC_LABELS])
     _end_claim(root, a.number, "blocked")
     print(f"#{a.number} marked agent:blocked")
 
