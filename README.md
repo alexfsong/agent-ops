@@ -11,10 +11,9 @@ nothing heavy runs on the Mac.
   answer it in the Claude app (Code tab), on claude.ai/code or in the desktop app.
 - **One session to run them all.** `/fleet` in a session on this repo shows what every agent is doing and
   what needs me. It starts agents on the approved queue and relays my answers.
-- **A live cockpit.** `/fleet cockpit` in a session on agent-ops opens the *Agents* pane beside it. It lists every
-  session grouped by what it needs from you, updates itself every 20 seconds, and has a reply box and an Open link
-  on each card. Typing `@2 your answer` in the chat answers card 2. The *Agent sessions* dashboard (a private Claude
-  artifact; `ao links` prints its link) is a snapshot of the same list, with issues, PRs and CI, for sharing.
+- **A live cockpit on the desktop.** `/fleet cockpit` in a session on agent-ops opens the *Agents* pane beside it
+  in the desktop app (the phone app doesn't draw mod panes). It lists every session grouped by what it needs from
+  you, updates itself every 20 seconds, and has a reply box and an Open link on each card.
 - **Pushes, and one-tap starts.** Each repo's GitHub Actions push to my phone (ntfy) when an agent starts,
   asks a question, opens a PR or breaks CI. Labeling an issue `agent:now` in the GitHub app starts an agent
   on it.
@@ -40,8 +39,7 @@ flowchart LR
 |---|---|---|
 | Watch an agent, answer it | Claude app → Code | Claude desktop app or claude.ai/code |
 | What needs me, across everything | ntfy pushes · `/fleet` in a session on agent-ops | `ao cockpit` (with session links) · `/fleet` |
-| Every session, live, with reply boxes | the Agents pane: `/fleet cockpit` in a session on agent-ops | same, in the desktop app |
-| A snapshot to share | the Agent sessions dashboard (`/fleet refresh`) | same |
+| Every session, live, with reply boxes | not on the phone | the Agents pane: `/fleet cockpit` in a session on agent-ops |
 | Start agents | label `agent:now` · `/fleet run` | `ao fleet --run` · `/fleet run` |
 | PRs, approvals | GitHub app · `ao links` searches | GitHub · `ao dispatch` |
 | Usage | claude.ai → Settings → Usage | same |
@@ -50,7 +48,7 @@ flowchart LR
 
 1. Run `ops/mac/setup.sh`. It installs the CLI tools, signs in to GitHub, puts `ao` on your PATH and clones
    your projects. It also creates a private ntfy topic and stores it as each repo's `AGENT_NTFY_URL` secret.
-   It's light by default: no Docker. Every step asks first, and re-running it is safe.
+   Nothing runs on the Mac afterwards. Every step asks first, and re-running it is safe.
 2. Phone: install the **Claude** app, the **GitHub** app and **ntfy** (subscribe to the topic `setup.sh` printed).
 3. Merge each project's `claude/agent-kit-*` branch. The kit adds the hooks, skills, queue client, CI check,
    the agent-events workflow and the memory files.
@@ -58,8 +56,8 @@ flowchart LR
 5. File work, then start it: `ao new dst-syndicate "Add a leaderboard task" --ready`, or label any issue
    `agent:ready` from the GitHub app. Then `ao fleet --run`, or `/fleet run` in a session on agent-ops.
 
-Details are in [docs/RUNBOOK.md](docs/RUNBOOK.md), including the optional Grafana dashboard
-(`setup.sh --with-docker`, or on a VPS).
+Details are in [docs/RUNBOOK.md](docs/RUNBOOK.md). Where this is heading (a pinned board issue, stuck-agent
+detection, retry/park labels, priorities): [docs/agents/ROADMAP.md](docs/agents/ROADMAP.md).
 
 ## Daily use
 
@@ -71,12 +69,12 @@ Details are in [docs/RUNBOOK.md](docs/RUNBOOK.md), including the optional Grafan
 | Answer a blocked agent | Type in its card in the Agents pane (or `@N …` in that chat). Or tap the push to open its session and reply there, or `/fleet answer <project>#N …` |
 | Ask for changes on a PR | Review on GitHub, then label the PR `agent:fix` (or reply in its session) |
 | Work on something yourself | `ao launch <project> [N]` (add `--cloud` to run it in the cloud) |
-| Check costs and activity | claude.ai usage page. The Grafana *Claude Code usage* dashboard if you run it |
+| Check costs and activity | claude.ai → Settings → Usage |
 
 ## Commands
 
-`ao doctor` · `bootstrap PATH` · `sync [--check]` · `labels` · `queue` · `cockpit` · `fleet` · `board` · `links` · `new` ·
-`dispatch` · `launch` · `loop` · `routines` · `secrets` · `telemetry` · `dashboard` · `report`. Run `ao -h` for
+`ao doctor` · `bootstrap PATH` · `sync [--check]` · `labels` · `queue` · `cockpit` · `fleet` · `links` · `new` ·
+`dispatch` · `launch` · `routines` · `secrets` · `report`. Run `ao -h` for
 the details.
 
 ## Layout
@@ -89,8 +87,7 @@ the details.
 | `kit/` | the per-repo agent kit: `managed/` (kept in sync), `seed/` (written once), settings, CLAUDE.md block |
 | `stacks/` | setup/verify/guard rules per toolchain: hardhat, node, python, generic |
 | `routines/` | prompts for the scheduled cloud sessions |
-| `ops/observability/` | optional: collector, Prometheus, Loki, Grafana, GitHub bridge (Docker; a VPS or a Mac with RAM to spare) |
-| `ops/runner/` | optional: the firewalled container for unattended local runs |
+| `plugins/agent-cockpit/` | the Agents pane mod (desktop app) |
 | `ops/mac/` | one-time Mac setup |
 | `docs/` | [architecture](docs/ARCHITECTURE.md), [runbook](docs/RUNBOOK.md), [security](docs/SECURITY.md) |
 

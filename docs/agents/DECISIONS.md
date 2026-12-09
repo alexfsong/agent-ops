@@ -2,10 +2,20 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-09 · **GitHub is the board, ntfy the alarm; the Grafana stack, the runner and the snapshot dashboard are
+  retired.** Goal: many agents around the clock, watched and steered from the phone. The phone app doesn't draw mod
+  panes, there's no public API for the session list, and an 8 GB Mac shouldn't host anything. GitHub is reachable
+  from the phone app and from Actions without new tokens, so the queue labels already are the state machine; a
+  pinned board issue rewritten by a cron Action (ROADMAP phase 1) makes it readable at a glance, and labels
+  (`agent:retry`, `agent:park`, `prio:*`, `agent:now`) are the controls. Stuck detection uses GitHub activity only.
+  Removed: `ops/observability`, `ops/runner`, `ao loop/telemetry/dashboard/board`, `/fleet refresh` and its routine.
+  The Agents pane stays as a desktop extra. Alternatives: an external web app polling the sessions (no API), keep
+  the snapshot dashboard (needs a model session per refresh, no replies), self-hosted Grafana (doesn't know what an
+  agent waits on).
 - 2026-12-08 · **The live cockpit is a mod's pane in a cloud session, not a page.** The user wanted to answer
   agents from the summary and never refresh by hand. A page can't reach the session tools. A mod's hooks can, from
   code (`$.mcp.call`), with no model turns: `list_sessions` on a 20 s timer while the pane is on screen, and
-  `send_message` for replies. It draws on the desktop and phone apps, beside a session on agent-ops. `@n …` in the
+  `send_message` for replies. It draws in the desktop app beside a session on agent-ops (the phone app turned out not to draw mod panes). `@n …` in the
   chat is the fallback where an app doesn't draw text fields. Costs: a reply reaches the agent as a peer message,
   so permission prompts still need the session itself. And the mod lives on the session's machine, so
   `/fleet cockpit` loads it again after the session restarts. Alternatives: the snapshot dashboard on a short

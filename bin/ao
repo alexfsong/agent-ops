@@ -9,15 +9,11 @@
   ao cockpit [--watch S] [--json]   what's running, what's blocked, what needs you (with agent session links)
   ao fleet [--max K] [--run]        which approved items to start agents on; --run starts them as cloud sessions
   ao links                          GitHub searches for your phone: needs you, PRs to review, proposed, queue
-  ao board --sessions F [--out F]   rows for the Agent sessions dashboard: sessions joined with issues, PRs, CI
   ao new NAME "title" [...]         file an issue (--ready/--now/--plan, --prio, --type, --size)
   ao dispatch NAME N [--now]        approve an issue for agents (agent:ready, or agent:now)
   ao launch NAME [N] [--cloud|--bg] start a Claude Code session on the next (or given) item
-  ao loop NAME [--max K] [--docker] work the queue headlessly, one session per item
   ao routines                       print the setup sheet for the scheduled routines
   ao secrets [NAME...] [--routine]  Actions secrets for phone pushes and one-tap dispatch (--check lists them)
-  ao telemetry --target T           OpenTelemetry settings for mac | vps | cloud (--apply on mac; --off --apply removes them)
-  ao dashboard [up|down|status|open|logs|smoke]   the Grafana/Prometheus/Loki stack in ops/observability
   ao report [--out F] [--issue]     weekly portfolio report (markdown, optionally as a GitHub issue)
 """
 from __future__ import annotations
@@ -25,7 +21,6 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import datetime as dt
-import inspect
 import json
 import os
 import re
@@ -286,23 +281,11 @@ def cmd_doctor(a):
     authed = gh and subprocess.run(["gh", "auth", "status"], capture_output=True).returncode == 0
     line(authed or os.environ.get("GH_TOKEN"), "GitHub auth", "gh" if authed else ("GH_TOKEN" if os.environ.get("GH_TOKEN") else "run `gh auth login`"))
     cl = shutil.which("claude")
-    line(cl or None, "claude CLI", subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip() if cl else "not installed (needed for launch/loop)")
-    line(shutil.which("docker") or None, "docker", "optional: the Grafana dashboard and the sandboxed runner (setup.sh --with-docker)")
-    user_settings = ak.read_json(Path.home() / ".claude" / "settings.json") or {}
-    endpoint = user_settings.get("env", {}).get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-    dash_up = False
-    if shutil.which("docker"):
-        up = subprocess.run(compose_cmd() + ["ps", "--status", "running", "-q"], capture_output=True, text=True)
-        dash_up = bool(up.stdout.strip())
-        line(dash_up or None, "dashboard", "running: ao dashboard open" if dash_up else "off (fine: light mode)")
-    if endpoint and "localhost" in endpoint and not dash_up:
-        line(None, "telemetry", f"exports to {endpoint} but the dashboard isn't running: ao telemetry --off --apply")
-    else:
-        line(bool(endpoint) or None, "telemetry", endpoint or "off (optional)")
+    line(cl or None, "claude CLI", subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip() if cl else "not installed (needed for launch and fleet --run)")
+    endpoint = (ak.read_json(Path.home() / ".claude" / "settings.json") or {}).get("env", {}).get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+    if endpoint and ("localhost" in endpoint or "127.0.0.1" in endpoint):
+        line(None, "telemetry", f"exports to {endpoint}, a local dashboard that's gone: re-run ops/mac/setup.sh to turn it off")
     line(bool(user_env("AGENT_NTFY_URL")) or None, "AGENT_NTFY_URL", "phone pushes (ao secrets copies it to each repo)")
-    if shutil.which("docker"):
-        img = subprocess.run(["docker", "image", "inspect", "agent-runner:latest"], capture_output=True).returncode == 0
-        line(img or None, "runner image", "agent-runner:latest" if img else "optional: docker build -t agent-runner ops/runner")
     print()
     for p in projects(cfg, active_only=False):
         path = project_path(p)
@@ -311,7 +294,7 @@ def cmd_doctor(a):
             line(None, p["name"], f"status={p['status']}")
             continue
         if not path:
-            line(None, p["name"], "no local clone (fine in the cloud; needed for sync/launch/loop)")
+            line(None, p["name"], "no local clone (fine in the cloud; needed for sync and launch)")
         else:
             meta = ak.read_json(path / ".claude" / "agent-kit.json")
             if not meta:
@@ -517,8 +500,6 @@ def cmd_cockpit(a):
 
 def cmd_links(a):
     cfg = load_config()
-    if cfg.get("dashboard", {}).get("url"):
-        print(f"{'sessions dashboard':<20} {cfg['dashboard']['url']}")
     for name, url in search_links(cfg.get("owner") or cfg["projects"][0]["repo"].split("/")[0]).items():
         print(f"{name:<20} {url}")
 
@@ -594,189 +575,6 @@ def cmd_fleet(a):
             sys.exit(f"ao: starting {i['project']}#{i['number']} failed (exit {r.returncode})")
 
 
-# --------------------------------------------------------------------------- board: the Agent sessions dashboard
-# A Claude session on agent-ops (/fleet refresh) writes what list_sessions/get_session returned to a file; this joins
-# it with the GitHub side (the agent's issue, its PR and CI, the queue) into one row per session for the dashboard.
-BOARD_ORDER = ("needs-you", "stopped", "working", "review", "queued", "done")
-TITLE_ITEM_RE = re.compile(r"^([A-Za-z0-9_.-]+)#(\d+)\b")  # sessions started by /fleet: "<project>#<n> <title>"
-BRANCH_ITEM_RE = re.compile(r"^claude/issue-(\d+)(?:-|$)")  # the branch /next-task works on
-ORIGINS = {"web_claude_ai": "web", "ios": "phone", "android": "phone", "claude_code_cli": "CLI", "desktop": "desktop"}
-WHERE = {"anthropic_cloud": "in the cloud", "bridge": "on your computer"}
-
-
-def _dig(d, *path):
-    for k in path:
-        d = d.get(k) if isinstance(d, dict) else None
-    return d
-
-
-def norm_session(s: dict) -> dict:
-    """A session as list_sessions or get_session gives it, raw or already flattened, in the fields the board uses."""
-    pts = {**(_dig(s, "external_metadata", "post_turn_summary") or {}), **(s.get("post_turn_summary") or {})}
-    pick = lambda k: s[k] if s.get(k) not in (None, "") else pts.get(k) or ""  # noqa: E731
-    repo = s.get("repo") or next((u for u in (_dig(x, "git_repository", "url") for x in _dig(s, "session_context", "sources") or []) if u), "")
-    m = re.search(r"github\.com[/:]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", repo)
-    ctx = _dig(s, "external_metadata", "context_usage") or {}
-    used, top = s.get("context_used", ctx.get("used_tokens")), s.get("context_max", ctx.get("max_tokens"))
-    cost = s.get("cost_usd", _dig(s, "external_metadata", "usage", "cost_usd"))
-    outcomes = [b for o in _dig(s, "session_context", "outcomes") or [] for b in _dig(o, "git_repository", "git_info", "branches") or []]
-    branch = s.get("branch") or next(iter(outcomes + list((_dig(s, "external_metadata", "current_branches") or {}).values())), "")
-    model = s.get("model") or _dig(s, "external_metadata", "last_served_model") or s.get("configured_model") or ""
-    mm = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:\D|$)", model)
-    return {"id": s.get("id") or "", "title": " ".join((s.get("title") or "(untitled)").split()),
-            "bucket": (s.get("status_bucket") or "").replace("SESSION_STATUS_BUCKET_", ""),
-            "state": (s.get("session_status") or "").replace("SESSION_STATUS_", ""),
-            "created_at": s.get("created_at") or "", "updated_at": s.get("updated_at") or "",
-            "origin": ORIGINS.get(s.get("origin") or "", (s.get("origin") or "").replace("_", " ")),
-            "where": WHERE.get(s.get("environment_kind") or "", s.get("environment_kind") or ""),
-            "unread": bool(s.get("unread")), "task_summary": s.get("task_summary") or "",
-            "needs_action": pick("needs_action"), "recent_action": pick("recent_action"), "status_detail": pick("status_detail"),
-            "repo": m.group(1) if m else repo, "branch": branch,
-            "model": f"{mm.group(1).title()} {mm.group(2)}" + (f".{mm.group(3)}" if mm.group(3) else "") if mm else model,
-            "context_pct": round(100 * float(used) / float(top)) if used and top else None,
-            "cost_usd": round(float(cost), 2) if cost not in (None, "") else None}
-
-
-def board_status(bucket: str, item: dict | None) -> str:
-    """One of BOARD_ORDER. `bucket` is the session's (WORKING, BLOCKED, REVIEW_READY, COMPLETED, FAILED) or "" when
-    only GitHub knows the work; `item` is the GitHub issue or PR whose newest agent session this is."""
-    st = (item or {}).get("state", "")
-    if bucket == "WORKING":
-        return "working"
-    if bucket == "BLOCKED" or st == "blocked":
-        return "needs-you"
-    if bucket == "FAILED" or (item or {}).get("stale") or (st == "wip" and bucket):
-        return "stopped"  # failed, gone quiet for 24h+, or the session ended without handing the item off
-    if st in ("fix", "now", "ready"):
-        return "queued"
-    if st == "wip":
-        return "working"  # an agent claimed it, and its session isn't on the list
-    if st == "review" or bucket == "REVIEW_READY":
-        return "review"
-    return "done"
-
-
-def _ts(s: str) -> dt.datetime:
-    s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], (s or "").replace("Z", "+00:00"))  # 3.9 wants 6 digits
-    try:
-        t = dt.datetime.fromisoformat(s)
-        return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
-    except ValueError:
-        return dt.datetime.min.replace(tzinfo=dt.timezone.utc)
-
-
-def board_rows(sessions: list[dict], gh: dict | None, cfg: dict, days: int = 7, now: dt.datetime | None = None,
-               self_id: str = "") -> list[dict]:
-    """One row per session updated in the last `days` days (not archived, not `self_id`), joined with its GitHub item.
-    Then a row for agent work only GitHub knows of, and one per approved item no agent has started."""
-    now = now or ak.now_utc()
-    as_of = now.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-    names = {p["repo"].lower(): p["name"] for p in cfg.get("projects", [])}
-    items, prs = (gh or {}).get("items", []), (gh or {}).get("prs", {})
-    by_sid = {i["session_id"]: i for i in items if i.get("session_id")}
-    by_ref = {(i["project"], i["number"]): i for i in items}
-
-    def pr_of(i):
-        if not i:
-            return None
-        open_prs = prs.get(i["project"], {}).get("open", [])
-        if i["kind"] == "pr":
-            return next((x for x in open_prs if x["number"] == i["number"]), {"number": i["number"], "url": i["url"], "ci": ""})
-        pre = f"claude/issue-{i['number']}"  # the branch /next-task works on
-        return next((x for x in open_prs if (x.get("branch") or "") == pre or (x.get("branch") or "").startswith(pre + "-")), None)
-
-    def gh_cols(i):
-        pr = pr_of(i)
-        own = bool(i) and i["kind"] == "pr"
-        return {"item": (("PR " if own else "#") + str(i["number"])) if i else "", "item_title": i["title"] if i else "",
-                "item_url": i["url"] if i else "", "item_state": i["state"] if i else "",
-                "pr": f"PR {pr['number']}" if pr and not own else "", "pr_url": pr["url"] if pr and not own else "",
-                "ci": (pr or {}).get("ci") or ""}
-
-    rows, driven = [], set()
-    for raw in sessions:
-        s = norm_session(raw)
-        if not s["id"] or s["id"] == self_id or s["state"] == "ARCHIVED" or _ts(s["updated_at"]) < now - dt.timedelta(days=days):
-            continue
-        project = names.get(s["repo"].lower(), s["repo"].split("/")[-1])
-        item = by_sid.get(s["id"])
-        if not item and (m := TITLE_ITEM_RE.match(s["title"])):
-            item = by_ref.get((m.group(1), int(m.group(2))))
-        if not item and (m := BRANCH_ITEM_RE.match(s["branch"])):
-            item = by_ref.get((project, int(m.group(1))))
-        drives = bool(item) and item.get("session_id", "") in ("", s["id"])  # only its newest session takes its state
-        if drives:
-            driven.add((item["project"], item["number"]))
-        status = board_status(s["bucket"], item if drives else None)
-        rows.append({"key": s["id"], "status": status, "title": s["title"], "url": f"https://claude.ai/code/{s['id']}",
-                     "project": item["project"] if item else project, "repo": item["repo"] if item else s["repo"],
-                     "branch": s["branch"], "summary": s["task_summary"] or (s["status_detail"] if s["status_detail"] != s["needs_action"] else ""),
-                     "latest": s["recent_action"],
-                     "needs": s["needs_action"] or ((item or {}).get("question", "") if drives and status == "needs-you" else ""),
-                     **gh_cols(item), "origin": s["origin"], "where": s["where"], "model": s["model"],
-                     "context_pct": s["context_pct"], "cost_usd": s["cost_usd"], "unread": s["unread"],
-                     "started": s["created_at"], "updated": s["updated_at"], "as_of": as_of})
-    for i in [i for i in items if i["state"] in ACTIVE] + (gh or {}).get("queue", []):
-        ref = (i["project"], i["number"])
-        if ref in driven or i["state"] not in ACTIVE + ("now", "ready"):
-            continue
-        driven.add(ref)
-        rows.append({"key": f"{i['project']}#{i['number']}", "status": board_status("", i), "title": i["title"],
-                     "url": i.get("session_url") or "", "project": i["project"], "repo": i["repo"], "branch": "", "summary": "", "latest": "",
-                     "needs": i.get("question", "") if i["state"] == "blocked" else "", **gh_cols(i), "origin": "", "where": "",
-                     "model": "", "context_pct": None, "cost_usd": None, "unread": False,
-                     "started": i.get("created_at") or "", "updated": i.get("updated_at") or "", "as_of": as_of})
-    rows.sort(key=lambda r: _ts(r["updated"]), reverse=True)
-    rows.sort(key=lambda r: BOARD_ORDER.index(r["status"]))
-    return rows
-
-
-def self_session_id() -> str:
-    """This cloud session's id, so a refresh leaves itself out (its own status is over by the time anyone looks)."""
-    v = os.environ.get("CLAUDE_CODE_REMOTE_SESSION_ID", "")
-    return "session_" + v[4:] if v.startswith("cse_") else ""
-
-
-def load_sessions(path: str) -> list[dict]:
-    d = json.loads(Path(path).read_text())
-    for k in ("ccr", "data", "sessions"):
-        if isinstance(d, dict) and k in d:
-            d = d[k]
-    if isinstance(d, dict) and "data" in d:
-        d = d["data"]
-    if not isinstance(d, list):
-        sys.exit(f"ao board: {path} should hold a list of sessions")
-    return d
-
-
-def cmd_board(a):
-    cfg = load_config()
-    sessions = load_sessions(a.sessions) if a.sessions else []
-    gh = None if a.no_github else cockpit_data(cfg)
-    self_id = "" if a.keep_self else (a.self or self_session_id())
-    now = ak.now_utc()
-    rows = board_rows(sessions, gh, cfg, a.days, now, self_id)
-    code = "\n\n".join(inspect.getsource(f) for f in (norm_session, board_status, board_rows))
-    meta = [{"label": "Snapshot taken", "value": now.astimezone(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")},
-            {"label": "Sessions", "value": f"Your Claude Code sessions (cloud and Remote Control) updated in the last {a.days} days, "
-                                           "not archived, as the session list showed them to a Claude session on agent-ops"
-                                           + (" (it leaves itself out)" if self_id else "")},
-            {"label": "GitHub", "value": "Not read" if gh is None else
-             "Issues and PRs labeled agent:* in " + ", ".join(p["repo"] for p in projects(cfg)) + ", with each one's newest agent session, PR and CI"},
-            {"label": "ao board", "value": code, "type": "code", "lang": "python"}]
-    if gh and gh["errors"]:
-        meta.insert(3, {"label": "GitHub errors", "value": "; ".join(gh["errors"])})
-    text = json.dumps({"rows": rows, "meta": meta}, indent=1, ensure_ascii=False)
-    if not a.out:
-        print(text)
-        return
-    Path(a.out).write_text(text + "\n")
-    counts = {k: sum(1 for r in rows if r["status"] == k) for k in BOARD_ORDER}
-    print(f"wrote {a.out}: {len(rows)} row(s) · " + ", ".join(f"{k} {v}" for k, v in counts.items() if v))
-    for e in (gh or {}).get("errors", []):
-        print(f"  ! {e}")
-
-
 def cmd_new(a):
     p = projects(load_config(), [a.project])[0]
     labels = [f"prio:{a.prio}", f"type:{a.type}"] + ([f"size:{a.size}"] if a.size else [])
@@ -797,41 +595,19 @@ def cmd_dispatch(a):
     print(f"{p['name']}#{a.number} → agent:ready{' + agent:now' if a.now else ''}")
 
 
-def _otel_attrs(p: dict, host: str) -> str:
-    return f"project={p['name']},host.kind={host}"
-
-
-def _settings_arg(p: dict, host: str) -> list[str]:
-    """Telemetry labels for a session ao starts. Settings env beats both the process env and the repo's
-    .claude/settings.json, so these go in through --settings."""
-    return ["--settings", json.dumps({"env": {"OTEL_RESOURCE_ATTRIBUTES": _otel_attrs(p, host)}})]
-
-
 def cmd_launch(a):
     p = projects(load_config(), [a.project])[0]
     path = need_path(p)
     prompt = f"/next-task {a.number}" if a.number else "/next-task"
-    host = "local"  # same label the collector gives plain sessions
-    if a.cloud:  # runs in the cloud: labelled there (project from the repo's settings, host.kind=cloud)
-        cmd = ["claude", "--cloud", prompt]
-    elif a.bg:
-        cmd = ["claude", "--bg", *_settings_arg(p, host), prompt]
-    else:
-        cmd = ["claude", *_settings_arg(p, host), prompt]
-    env = dict(os.environ)
+    cmd = ["claude", "--cloud" if a.cloud else ("--bg" if a.bg else None), prompt]
+    cmd = [c for c in cmd if c]
     print(f"$ cd {path} && {' '.join(shlex.quote(c) for c in cmd[:-1])} {json.dumps(prompt)}")
     if a.print:
         return
     if not shutil.which("claude"):
         sys.exit("ao: claude CLI not found")
     os.chdir(path)
-    os.execvpe("claude", cmd, env)
-
-
-TELEMETRY_VARS = ("CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_PROTOCOL",
-                  "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
-                  "OTEL_METRIC_EXPORT_INTERVAL", "OTEL_LOGS_EXPORT_INTERVAL")
-OBS_NETWORK = "agent-ops_default"  # the network of ops/observability's compose project
+    os.execvp("claude", cmd)
 
 
 def secret(name: str, *alts: str) -> str | None:
@@ -845,100 +621,6 @@ def secret(name: str, *alts: str) -> str | None:
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()
     return None
-
-
-def runner_command(p: dict, n: int, max_turns: int, image: str) -> tuple[list[str], dict]:
-    """`docker run` for one queue item in the sandboxed runner (ops/runner). Values that are secret reach
-    docker through its environment (`-e NAME`), never the command line."""
-    env = dict(os.environ)
-    oauth = secret("CLAUDE_CODE_OAUTH_TOKEN")
-    gh = secret("AGENT_RUNNER_GH_TOKEN", "GH_TOKEN")
-    if not oauth or not gh:
-        sys.exit("ao: the runner needs CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) and AGENT_RUNNER_GH_TOKEN\n"
-                 "    (fine-grained: contents, issues, pull requests read/write on the agent repos), in the environment\n"
-                 "    or, on a Mac, the Keychain: security add-generic-password -U -s agent-ops -a <NAME> -w")
-    env.update(CLAUDE_CODE_OAUTH_TOKEN=oauth, GH_TOKEN=gh, REPO=p["repo"], ITEM=str(n), MAX_TURNS=str(max_turns),
-               OTEL_RESOURCE_ATTRIBUTES=_otel_attrs(p, "runner"))
-    names = ["CLAUDE_CODE_OAUTH_TOKEN", "GH_TOKEN", "REPO", "ITEM", "MAX_TURNS", "OTEL_RESOURCE_ATTRIBUTES"]
-    # Telemetry settings: from this shell, else from ~/.claude/settings.json (where `ao telemetry --apply` puts them).
-    user_env = (ak.read_json(Path.home() / ".claude" / "settings.json") or {}).get("env", {})
-    tele = {k: str(v) for k, v in {**user_env, **os.environ}.items() if k in TELEMETRY_VARS and v}
-    extra_hosts = os.environ.get("EXTRA_ALLOWED_HOSTS", "").split()
-    net: list[str] = []
-    endpoint = tele.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-    host = urllib.parse.urlparse(endpoint).hostname if endpoint else None
-    if host in ("localhost", "127.0.0.1", "::1"):
-        # The collector from ops/observability runs on this machine: join its network and talk to it directly.
-        if subprocess.run(["docker", "network", "inspect", OBS_NETWORK], capture_output=True).returncode == 0:
-            tele["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://otel-collector:4318"
-            net, host = ["--network", OBS_NETWORK], "otel-collector"
-        else:
-            tele, host = {}, None  # no local collector running: no telemetry from the runner
-    if host:
-        extra_hosts.append(host)
-    env.update(tele)
-    names += list(tele)
-    if extra_hosts:
-        env["EXTRA_ALLOWED_HOSTS"] = " ".join(dict.fromkeys(extra_hosts))
-        names.append("EXTRA_ALLOWED_HOSTS")
-    cmd = ["docker", "run", "--rm", "--cap-add=NET_ADMIN", "--cap-add=NET_RAW", *net]
-    for name in names:
-        cmd += ["-e", name]
-    return cmd + [image], env
-
-
-LIMIT_RE = re.compile(r"usage limit|limit reached|rate.?limit|resets? (?:at|in)", re.I)
-
-
-def cmd_loop(a):
-    p = projects(load_config(), [a.project])[0]
-    path = None if a.docker else need_path(p)
-    logdir = LOG_DIR / p["name"]
-    logdir.mkdir(parents=True, exist_ok=True)
-    for k in range(a.max):
-        q = ak.build_queue([dict(i, project=p["name"]) for i in ak.fetch_items(p["repo"], float(p["weight"]))])
-        if not q:
-            print(f"[{p['name']}] queue empty after {k} item(s)")
-            break
-        item = q[0]
-        n = item["number"]
-        log = logdir / f"{dt.datetime.now():%Y%m%d-%H%M%S}-{n}.jsonl"
-        print(f"[{p['name']}] {k + 1}/{a.max}: {item['state']} #{n} {item['title']!r} → {log}")
-        if a.docker:
-            cmd, env = runner_command(p, n, a.max_turns, a.image)
-            cwd = None
-        else:
-            cmd = ["claude", "-p", f"/next-task {n}", *_settings_arg(p, "loop"), "--permission-mode", "acceptEdits",
-                   "--output-format", "stream-json", "--verbose", "--max-turns", str(a.max_turns)]
-            cwd, env = path, dict(os.environ)
-        if a.dry_run:
-            print("  would run: " + " ".join(cmd))
-            break
-        result, tail = {}, []
-        with open(log, "w") as fh:
-            proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            for line in proc.stdout:
-                fh.write(line)
-                tail = (tail + [line])[-40:]
-                if line.startswith("{") and '"type":"result"' in line.replace(" ", ""):
-                    try:
-                        result = json.loads(line)
-                    except ValueError:
-                        pass
-            rc = proc.wait()
-        after = ak.classify(p["repo"], ak.api("GET", f"repos/{p['repo']}/issues/{n}"))
-        summary = (result.get("result") or "").strip()[-600:]
-        cost = result.get("total_cost_usd")
-        print(f"  exit {rc} · now {after['state']} · turns {result.get('num_turns')} · api-equivalent ${cost if cost is not None else '?'}")
-        outcome = {"review": "PR ready for review", "blocked": "blocked: needs your answer", "wip": "did NOT hand off (still wip)"}.get(after["state"], after["state"])
-        notify(f"[{p['name']}] #{n}: {outcome}", summary or "(no summary)", "high" if after["state"] in ("blocked", "wip") else "default", after["url"])
-        if LIMIT_RE.search(summary + "".join(tail)):
-            print("  plan usage limit reached: stopping; rerun after the reset")
-            notify(f"[{p['name']}] loop paused", "Plan usage limit reached; rerun after the reset.", "high")
-            break
-        if rc != 0 or after["state"] == "wip":
-            print("  stopping: the run failed or didn't hand off; see the log")
-            break
 
 
 def cmd_routines(a):
@@ -961,14 +643,6 @@ def cmd_routines(a):
     repos = list(dict.fromkeys([cfg.get("control_repo", "")] + [p["repo"] for p in projects(cfg)]))
     print(f"## weekly review\n- Repositories: {', '.join(r for r in repos if r)}\n- Environment: {env}\n- Schedule (cron, {tz}): `{cfg.get('review_schedule', '23 16 * * 0')}`")
     print("- Prompt:\n\n" + "\n".join("    " + ln for ln in review.splitlines()))
-    board = cfg.get("dashboard", {})
-    if board.get("url"):
-        refresh = (AO_HOME / "routines" / "dashboard-refresh.md").read_text()
-        print(f"\n## dashboard refresh (optional)\nKeeps the Agent sessions dashboard ({board['url']}) fresh between /fleet runs. "
-              "Each run is one short session on your plan's limits.\n"
-              f"- Repositories: {', '.join(r for r in repos if r)}\n- Environment: {env}\n"
-              f"- Schedule (cron, {tz}): `{board.get('refresh_schedule', '17 8-20/4 * * *')}`")
-        print("- Prompt:\n\n" + "\n".join("    " + ln for ln in refresh.splitlines()))
 
 
 EVENT_SECRETS = ("AGENT_NTFY_URL", "AGENT_NTFY_TOKEN", "AGENT_ROUTINE_FIRE_URL", "AGENT_ROUTINE_TOKEN")
@@ -1031,120 +705,6 @@ def cmd_secrets(a):
         print(f"✓ {p['repo']}: phone pushes on (blocked, PR ready, CI failing, started, proposed)")
 
 
-def telemetry_env(endpoint: str, headers: str | None = None) -> dict:
-    """Exporter settings for ~/.claude/settings.json, a cloud environment or a shell. Labels are not set here:
-    each repo's .claude/settings.json sets project=, ao adds host.kind, and the collector marks cloud sessions."""
-    env = {
-        "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
-        "OTEL_METRICS_EXPORTER": "otlp",
-        "OTEL_LOGS_EXPORTER": "otlp",
-        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
-        "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint,
-        "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "cumulative",
-        "OTEL_METRIC_EXPORT_INTERVAL": "30000",
-        "OTEL_LOGS_EXPORT_INTERVAL": "5000",
-    }
-    if headers:
-        env["OTEL_EXPORTER_OTLP_HEADERS"] = headers
-    return env
-
-
-def cmd_telemetry(a):
-    if a.off:
-        path = Path.home() / ".claude" / "settings.json"
-        cur = ak.read_json(path) or {}
-        gone = [k for k in TELEMETRY_VARS if k in cur.get("env", {})]
-        if not gone:
-            print("telemetry is already off in ~/.claude/settings.json")
-            return
-        if not a.apply:
-            print("would remove from ~/.claude/settings.json: " + ", ".join(gone) + "\n# add --apply to do it")
-            return
-        shutil.copy(path, str(path) + ".bak")
-        for k in gone:
-            cur["env"].pop(k)
-        path.write_text(json.dumps(cur, indent=2) + "\n")
-        print(f"removed {len(gone)} telemetry setting(s) from {path} (backup at settings.json.bak). New sessions won't export.")
-        return
-    endpoint = a.endpoint or ("http://localhost:4318" if a.target == "mac" else "https://otel.example.com")
-    headers = f"Authorization=Bearer {os.environ[a.token_env]}" if a.token_env and os.environ.get(a.token_env) else None
-    env = telemetry_env(endpoint, headers if a.target != "cloud" else None)
-    if a.target == "mac" and a.apply:
-        path = Path.home() / ".claude" / "settings.json"
-        cur = ak.read_json(path) or {}
-        cur.setdefault("env", {}).update(env)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists():
-            shutil.copy(path, str(path) + ".bak")
-        path.write_text(json.dumps(cur, indent=2) + "\n")
-        print(f"updated {path} (backup at settings.json.bak). New Claude Code sessions will export to {endpoint}.")
-        return
-    if a.target == "cloud":
-        print("# Paste into the cloud environment's Environment variables (claude.ai/code → environment settings):")
-        print("\n".join(f"{k}={v}" for k, v in env.items()))
-        print("\n# Authentication: don't put the token here (env vars are stored in plain text). Add a network secret")
-        print("# for the collector's host instead (header Authorization, prefix Bearer): saving it also allows the host.")
-        print("# Cloud sessions export through the environment's proxy, so the collector must be on public HTTPS (port 443).")
-    elif a.target == "vps":
-        print("\n".join(f"export {k}={json.dumps(v)}" for k, v in env.items()))
-    else:
-        print(json.dumps({"env": env}, indent=2))
-        print("\n# add --apply to merge this into ~/.claude/settings.json")
-
-
-OBS_DIR = AO_HOME / "ops" / "observability"
-
-
-def compose_cmd() -> list[str]:
-    return ["docker", "compose", "--project-directory", str(OBS_DIR), "-f", str(OBS_DIR / "docker-compose.yml")]
-
-
-def dotenv(path: Path) -> dict:
-    out = {}
-    if path.exists():
-        for ln in path.read_text().splitlines():
-            ln = ln.strip()
-            if ln and not ln.startswith("#") and "=" in ln:
-                k, v = ln.split("=", 1)
-                out[k.strip()] = v.strip().strip('"').strip("'")
-    return out
-
-
-def cmd_dashboard(a):
-    """The observability stack in ops/observability (Grafana, Prometheus, Loki, collector, GitHub bridge)."""
-    conf = dotenv(OBS_DIR / ".env")
-    url = conf.get("GRAFANA_URL", "http://localhost:3000")
-    if a.action == "open":
-        print(f"{url}/d/agent-cockpit")
-        opener = "open" if sys.platform == "darwin" else "xdg-open"
-        if shutil.which(opener):
-            subprocess.run([opener, f"{url}/d/agent-cockpit"])
-        return
-    if a.action == "smoke":
-        sys.exit(subprocess.run([sys.executable, str(OBS_DIR / "smoke_test.py"), "--grafana", url,
-                                 "--grafana-password", conf.get("GRAFANA_ADMIN_PASSWORD", "change-me")]).returncode)
-    if a.action in ("down", "status", "logs"):
-        args = {"down": ["down"], "status": ["ps"], "logs": ["logs", "--tail", "50"]}[a.action]
-        sys.exit(subprocess.run(compose_cmd() + args).returncode)
-    if not (OBS_DIR / ".env").exists():
-        sys.exit(f"ao: create {OBS_DIR / '.env'} first: ops/mac/setup.sh does it, or copy .env.example and fill it in")
-    env = dict(os.environ)
-    # The bridge reads issues and PRs. Prefer a read-only token; fall back to your gh login.
-    token = conf.get("GH_TOKEN") or secret("AGENT_DASHBOARD_GH_TOKEN")
-    if not token and shutil.which("gh"):
-        token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True).stdout.strip()
-        if token:
-            print("ao: the bridge uses your gh login token (store a read-only one as AGENT_DASHBOARD_GH_TOKEN to narrow it)")
-    if token:
-        env["GH_TOKEN"] = token
-    if not conf.get("NTFY_URL") and user_env("AGENT_NTFY_URL"):
-        env["NTFY_URL"] = user_env("AGENT_NTFY_URL")
-    rc = subprocess.run(compose_cmd() + ["up", "-d"], env=env).returncode
-    if rc == 0:
-        print(f"dashboard: {url}/d/agent-cockpit  (user {conf.get('GRAFANA_ADMIN_USER', 'admin')}; password in {OBS_DIR / '.env'})")
-    sys.exit(rc)
-
-
 def cmd_report(a):
     cfg = load_config()
     week = dt.date.today().isocalendar()
@@ -1183,10 +743,6 @@ def main():
     s = sp.add_parser("fleet"); s.add_argument("--max", type=int, help="start this many (default: fill up to fleet.max_parallel)")
     s.add_argument("--per-project", type=int); s.add_argument("--project", action="append"); s.add_argument("--json", action="store_true")
     s.add_argument("--run", action="store_true", help="start them as cloud sessions (claude --cloud)"); s.set_defaults(fn=cmd_fleet)
-    s = sp.add_parser("board", help="snapshot for the Agent sessions dashboard (/fleet refresh uploads it)")
-    s.add_argument("--sessions", help="JSON list of sessions, as list_sessions/get_session gave them"); s.add_argument("--out")
-    s.add_argument("--days", type=int, default=7); s.add_argument("--self", help="session id to leave out (default: this cloud session)")
-    s.add_argument("--keep-self", action="store_true"); s.add_argument("--no-github", action="store_true"); s.set_defaults(fn=cmd_board)
     s = sp.add_parser("secrets"); s.add_argument("names", nargs="*"); s.add_argument("--routine", action="store_true")
     s.add_argument("--check", action="store_true"); s.set_defaults(fn=cmd_secrets)
     s = sp.add_parser("new"); s.add_argument("project"); s.add_argument("title"); s.add_argument("--body"); s.add_argument("--body-file")
@@ -1197,14 +753,7 @@ def main():
     s = sp.add_parser("launch"); s.add_argument("project"); s.add_argument("number", nargs="?", type=int)
     g = s.add_mutually_exclusive_group(); g.add_argument("--cloud", action="store_true"); g.add_argument("--bg", action="store_true")
     s.add_argument("--print", action="store_true", help="only print the command"); s.set_defaults(fn=cmd_launch)
-    s = sp.add_parser("loop"); s.add_argument("project"); s.add_argument("--max", type=int, default=3); s.add_argument("--max-turns", type=int, default=150)
-    s.add_argument("--docker", action="store_true"); s.add_argument("--image", default="agent-runner:latest"); s.add_argument("--dry-run", action="store_true"); s.set_defaults(fn=cmd_loop)
     sp.add_parser("routines").set_defaults(fn=cmd_routines)
-    s = sp.add_parser("telemetry"); s.add_argument("--target", choices=["mac", "vps", "cloud"], default="mac"); s.add_argument("--endpoint")
-    s.add_argument("--token-env", help="name of an env var holding the collector token"); s.add_argument("--apply", action="store_true")
-    s.add_argument("--off", action="store_true", help="remove the exporter settings (with --apply)"); s.set_defaults(fn=cmd_telemetry)
-    s = sp.add_parser("dashboard"); s.add_argument("action", nargs="?", default="up", choices=["up", "down", "status", "open", "logs", "smoke"])
-    s.set_defaults(fn=cmd_dashboard)
     s = sp.add_parser("report"); s.add_argument("--out"); s.add_argument("--issue", action="store_true"); s.add_argument("--extra"); s.set_defaults(fn=cmd_report)
     a = p.parse_args()
     try:

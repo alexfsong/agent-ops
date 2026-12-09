@@ -1,9 +1,8 @@
 # Architecture
 
 Four parts, each usable on its own: the **kit** that makes a repo agent-ready, the **queue** that says
-what to work on, the **hosts** that run sessions, and the **views** that tell you what's going on. The default
-setup runs agents in the cloud and needs nothing running on the Mac. Docker is optional: the Grafana stack and
-the sandboxed runner.
+what to work on, the **hosts** that run sessions, and the **views** that tell you what's going on. Agents run in the
+cloud, GitHub is the board and ntfy reaches the phone, so nothing runs on the Mac.
 Why each choice was made is in [docs/agents/DECISIONS.md](agents/DECISIONS.md).
 
 ## 1. The kit (per repo)
@@ -15,7 +14,7 @@ Why each choice was made is in [docs/agents/DECISIONS.md](agents/DECISIONS.md).
 |---|---|---|
 | managed | `.claude/hooks/kit/*`, `.claude/skills/*`, `.claude/agents/*`, `scripts/agent/{agentkit.py,gh-agent,agent-events,secret-scan}`, `docs/agents/README.md`, `.github/workflows/{agent-verify,agent-events}.yml`, issue template | overwritten |
 | seeded | `scripts/verify`, `scripts/agent/setup`, `.claude/guard-patterns`, `docs/agents/{PROGRESS,DECISIONS,ROADMAP}.md`, PR template | written once, then the project owns them |
-| merged | `.claude/settings.json` (permissions are unioned, kit hooks replaced, `OTEL_RESOURCE_ATTRIBUTES=project=<name>` set), the `CLAUDE.md` block between `agent-kit:start/end`, `.gitignore` lines | updated in place |
+| merged | `.claude/settings.json` (permissions are unioned, kit hooks replaced, a `project=<name>` label set), the `CLAUDE.md` block between `agent-kit:start/end`, `.gitignore` lines | updated in place |
 
 Hooks (all Python, stdlib only):
 
@@ -67,14 +66,15 @@ carry a session link, so you can jump from an issue to the session that worked o
 
 ## 3. Hosts
 
-| Host | Started by | Permissions | Labelled |
-|---|---|---|---|
-| Cloud routine | schedule (claude.ai/code/routines), or one tap: `agent:now` → `agent-events` → the routine's API trigger | cloud sandbox; pushes only to `claude/*` | `host.kind=cloud` |
-| Cloud, many at once | `/fleet run` in a session on agent-ops (session tools), or `ao fleet --run` (`claude --cloud` per item) | same | `cloud` |
-| Cloud on demand | `ao launch P N --cloud`, or a session started in the Claude app | same | `cloud` |
-| Mac, interactive | `ao launch P [N]` or plain `claude` | your usual prompts | `local` |
-| Mac, headless | `ao loop P` | `acceptEdits` + the guard hook | `loop` |
-| Firewalled runner | `ao loop P --docker` | `bypassPermissions`, but only inside a container with default-deny egress, no capabilities and no sudo | `runner` |
+| Host | Started by | Permissions |
+|---|---|---|
+| Cloud routine | schedule (claude.ai/code/routines), or one tap: `agent:now` → `agent-events` → the routine's API trigger | cloud sandbox; pushes only to `claude/*` |
+| Cloud, many at once | `/fleet run` in a session on agent-ops (session tools), or `ao fleet --run` (`claude --cloud` per item) | same |
+| Cloud on demand | `ao launch P N --cloud`, or a session started in the Claude app | same |
+| Mac, interactive | `ao launch P [N]` or plain `claude` | your usual prompts |
+
+Everything unattended runs in the cloud. The headless Mac loop and the Docker runner were retired: the Mac has
+8 GB of RAM, and cloud sessions are sandboxed already.
 
 ## 4. Views: what's going on
 
@@ -86,7 +86,6 @@ flowchart LR
   ev -- "agent:now / agent:fix → API trigger" --> r[worker routine] --> s
   gh -- "ao cockpit --json: items + session links" --> fleet[/fleet session/]
   fleet -- "list / create / message sessions" --> s
-  fleet -- "refresh: ao board → snapshot file" --> dash[(Agent sessions dashboard)]
   pane[Agents pane: agent-cockpit mod] -- "every 20 s: list_sessions · replies: send_message" --> s
   app([Claude app · claude.ai/code · desktop]) <-- "watch, answer, steer" --> s
 ```
@@ -106,40 +105,8 @@ flowchart LR
 - **`/fleet`** (agent-ops only) combines GitHub (`ao cockpit --json`, `ao fleet --json`) with the session tools
   of a cloud session (`list_sessions`, `create_session`, `send_message`…). It starts, watches and steers agents
   from one conversation, and approvals stay with you.
-- **The Agent sessions dashboard** is a Claude artifact (the Data type) that reads one JSON file. To refresh it, a
-  session reads `list_sessions` and `get_session`. `ao board` then joins them with GitHub: it finds the item each
-  session works on (by the item's trail link, a `<project>#<n>` title or a `claude/issue-<n>` branch), plus the PR
-  on that branch and its CI. It sorts every session into needs-you, stopped, working, review, up next or done.
-  The session uploads the file and points the dashboard at it. It's a snapshot because the session list is only
-  reachable through a session's tools, not from a page.
 - **The Agents pane** is the live view: a Claude Code mod (`plugins/agent-cockpit`) loaded into a cloud session on
   agent-ops by `/fleet cockpit`. Its hooks call the session tools from code (`$.mcp.call`): `list_sessions` every
-  20 s while the pane is on screen, `send_message` for a reply. So it costs no model turns. It draws the pane on
-  each surface that shows the session (desktop and phone apps), keeps its cards in the session's `$.state`, and turns
-  `@n …` typed by the person into a reply to card n.
-
-## 5. Observability (optional, Docker)
-
-```mermaid
-flowchart LR
-  cc[Claude Code sessions] -- OTLP :4318 local / :443 via Caddy for cloud --> col[OTel collector]
-  col -- metrics --> prom[(Prometheus, 400d)]
-  col -- events --> loki[(Loki)]
-  gh[(GitHub)] -- REST, every 5 min --> bridge[bridge.py]
-  bridge -- agent_* metrics --> prom
-  bridge -- state changes --> ntfy([ntfy])
-  prom & loki --> graf[Grafana: Agent cockpit, Claude Code usage]
-  graf -- alerts webhook --> bridge
-```
-
-- Labels come from settings. Each repo's settings set `project=`; Claude Code honours
-  `OTEL_RESOURCE_ATTRIBUTES` from repo settings, though not the exporter variables. Sessions started by
-  `ao` add `host.kind` through `--settings`, because settings env beats the process environment. The
-  collector marks sessions that carry `ccr.session.id` as `cloud` and everything else as `local`.
-- The collector drops session ids from metrics (cardinality) along with personal identifiers (email,
-  account and organization ids). Loki keeps session ids, for drill-down.
-- The bridge exports queue depth, items by state, stale work, PRs and CI state as `agent_*` metrics. It
-  pushes a phone notification when something changes state (blocked, ready for review, CI failing,
-  merged…) and relays Grafana alerts (token burn spike, bridge down) to ntfy.
-- `ops/observability/smoke_test.py` sends synthetic telemetry and checks every dashboard query, the
-  provisioning, the label rules and the alert path end to end.
+  20 s while the pane is on screen, `send_message` for a reply. So it costs no model turns. Only the desktop app
+  draws mod panes; on the phone, GitHub and ntfy are the view. It keeps its cards in the session's `$.state` and
+  turns `@n …` typed by the person into a reply to card n.

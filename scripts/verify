@@ -6,13 +6,7 @@ cd "$(dirname "$0")/.."
 echo "== unit tests (CLI, kit install, guard rules, Mac setup)"
 python3 -m unittest discover -s tests
 echo "== shell syntax"
-for f in ops/mac/setup.sh ops/runner/*.sh stacks/*/setup stacks/*/verify scripts/verify; do bash -n "$f"; done
-echo "== dashboards match build_dashboards.py"
-before=$(cat ops/observability/grafana/dashboards/*.json | cksum)
-python3 ops/observability/grafana/build_dashboards.py >/dev/null
-if [ "$before" != "$(cat ops/observability/grafana/dashboards/*.json | cksum)" ]; then
-  echo "the dashboard JSON was stale; it has been regenerated: include it in the commit" >&2; exit 1
-fi
+for f in ops/mac/setup.sh stacks/*/setup stacks/*/verify scripts/verify; do bash -n "$f"; done
 echo "== kit drift (this repo against its own kit)"
 python3 bin/ao sync agent-ops --check
 echo "== secret scan"

@@ -10,14 +10,15 @@
 4. Install the Claude GitHub App on the agent repos (claude.ai/code asks the first time). Cloud sessions,
    routines and `--cloud` launches need it.
 
-### 2. Mac (light: no Docker)
+### 2. Mac
 `ops/mac/setup.sh` is interactive and idempotent. It covers the tools, the gh login, `ao` on your PATH and the
 project clones. It also sets up phone pushes: a private ntfy topic, saved in `~/.claude/settings.json` and as
 each repo's `AGENT_NTFY_URL` Actions secret (`ao secrets`). Then run `ao doctor`: expect only ✅ and ➖.
 
-Nothing in this mode runs in the background on the Mac. Agents run in the cloud, and GitHub's runners send
-the pushes. `--with-docker` adds the Grafana dashboard, telemetry into it and the sandboxed runner. They need
-about 2 GB of RAM while running: fine on a 16 GB Mac, tight on 8 GB, where a VPS (below) is the better home.
+Nothing runs in the background on the Mac. Agents run in the cloud, and GitHub's runners send the pushes.
+If you ran an earlier version with `--with-docker`, stop that stack (`docker compose -p agent-ops down -v`,
+then quit or uninstall OrbStack) and re-run `setup.sh`: it offers to turn off the telemetry
+export that pointed at it.
 
 ### 3. Phone
 - **Claude app**: the Code tab lists every cloud session. Open one to watch it live, answer its question, or
@@ -36,9 +37,6 @@ set `"environment": "<name>"` on its entry in `projects.json`. `ao routines` and
 Optional, on whichever environment you use:
 - **Faster start** (an optional setup script, run once per new container):
   `for d in */; do if [ -x "$d/scripts/agent/setup" ]; then (cd "$d" && scripts/agent/setup) || true; fi; done`
-- **Telemetry from cloud sessions** (only if you run the collector on a VPS, below): the variables from
-  `ao telemetry --target cloud --endpoint https://otel.<your-domain>`, plus a **network secret** for that host
-  (header `Authorization`, prefix `Bearer`, value `OTLP_TOKEN`). Saving the secret also allows the host.
 
 Pushes don't need anything here: they come from GitHub Actions, not from the cloud sessions.
 
@@ -91,22 +89,6 @@ what they need: **Needs you** (with each question word for word), **Working** (w
   When you come back and the pane is gone, type `/fleet cockpit` again. While it's loaded, `/cockpit` reopens a
   closed pane.
 
-## The Agent sessions dashboard
-
-A private Claude artifact: `dashboard.url` in `projects.json`, and `ao links` prints it. It shows every session of
-yours from the past week. For each one you get what it's doing and its latest progress, plus what it needs from you
-(its question, word for word). You also get its project, its issue, PR and CI when it's on queue work, and a button
-that opens it. Tiles at the top count what needs you, what's working, what's ready for review and what's done. Pick
-a project to narrow it.
-
-It's a snapshot, not live: only a Claude session can read your session list. For the live view, use the Agents
-pane above. A session on agent-ops takes a new snapshot with `/fleet refresh`. For a schedule, `ao routines` lists
-an optional *dashboard refresh* routine: every 4 hours by day, and each run is one short session on your plan. The
-page warns when its snapshot is over 6 hours old.
-
-The snapshot file holds session titles, summaries, questions, repo and branch names, models and costs. Anyone who
-can open the dashboard can read all of it. It stays private to you unless you share it.
-
 ## Daily and weekly
 
 - **When a push arrives:**
@@ -150,24 +132,6 @@ Edit `kit/`, `stacks/` or `bin/ao` here, run `scripts/verify`, and bump `KIT_VER
 changed. Then roll it out: `ao sync --check` shows drift, and `ao sync` applies it. Each project then gets
 a commit on a `claude/agent-kit-<version>` branch and a PR, like any other change.
 
-## The Grafana dashboard (optional)
-
-The dashboard adds history and token/cost charts from OpenTelemetry. The live picture is in the Claude app,
-`/fleet` and the pushes. It needs Docker and about 1.5 GB of RAM.
-- **Mac with RAM to spare:** `ops/mac/setup.sh --with-docker`, then `ao dashboard open`. Grafana's user is
-  `admin`; the password is `GRAFANA_ADMIN_PASSWORD` in `ops/observability/.env`.
-- **A small VPS** (the better choice for cloud telemetry, since cloud sessions can't reach your Mac). DNS for
-  `grafana.<domain>` and `otel.<domain>`, then:
-```bash
-git clone https://github.com/<you>/agent-ops && cd agent-ops/ops/observability
-cp .env.example .env   # set GRAFANA_*, GRAFANA_DOMAIN, OTLP_TOKEN (openssl rand -hex 32), GH_TOKEN, NTFY_URL
-COMPOSE_PROFILES=public docker compose up -d     # Caddy: TLS for Grafana and authenticated OTLP on :443
-python3 smoke_test.py --grafana-password <pw>
-```
-Then point the cloud environment at `https://otel.<domain>` (step 4), and the Mac too if you like:
-`ao telemetry --target mac --endpoint https://otel.<domain> --token-env OTLP_TOKEN --apply`.
-Stopped using a local dashboard? `ao telemetry --off --apply` stops new sessions from exporting to it.
-
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -178,11 +142,7 @@ Stopped using a local dashboard? `ao telemetry --off --apply` stops new sessions
 | The Agents pane is gone | The session slept and restarted, and the mod doesn't load again by itself. Type `/fleet cockpit` again in that session. |
 | The Agents pane says it can't read the session list | It retries every 20 seconds. If it doesn't recover, the session has no session tools (a session on your Mac): use one in the Claude app's Code tab. |
 | An agent didn't act on a reply from the pane | It may need a permission or treat the request as beyond what a relayed message can authorize. Open its session and answer there. |
-| Sessions dashboard is old or empty | `/fleet refresh` in a session on agent-ops (Claude app → Code). It needs the session and artifact tools, which a session on your Mac doesn't have. |
 | `/fleet` has no session tools | It's running as a local session. Use `ao fleet --run`, or start `/fleet` from the Claude app's Code tab or claude.ai/code. |
 | An item sits in `agent:wip` | The session died or hit the usage limit. After 24h it's stale and gets picked up again, resuming its `claude/issue-<n>-*` branch. To restart now: `scripts/agent/gh-agent release N` (in that repo). |
 | The agent says the guard blocked it | Working as intended. If the rule is wrong for this repo, adjust `.claude/guard-patterns` yourself (agents can't). |
-| `ao loop` stops: "plan usage limit reached" | Wait for the reset; the loop resumes from the queue next time. |
-| Dashboard: agent panels empty | `ao dashboard logs`: the bridge needs GitHub access (`GH_TOKEN`, Keychain `AGENT_DASHBOARD_GH_TOKEN`, or your gh login). |
-| Dashboard: no Claude Code usage | `ao doctor` should show telemetry on. Start a *new* session after `ao telemetry --apply`. Check `ao dashboard smoke`. |
-| Runner fails at "firewall" | It needs `--cap-add=NET_ADMIN --cap-add=NET_RAW` (`ao loop --docker` adds them). Debug inside: `docker run --rm -it --cap-add=NET_ADMIN --cap-add=NET_RAW agent-runner --shell`. |
+| An agent stopped on the plan's usage limit | Its item stays `agent:wip`; it's picked up again after the reset (or `gh-agent release N` to free it now). |
