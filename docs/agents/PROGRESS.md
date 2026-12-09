@@ -34,8 +34,9 @@ First run (2026-12-09, spec for #4): the spec run worked. It took 7 turns, 37s a
 - **Gap, closed:** in agent-ops, most work touches `kit/managed/scripts/agent/` or `kit/managed/.github/workflows/`,
   and the guard blocked both. The owner chose to let agents edit the kit's source: kit option `guard_exempt`
   (`kit/`, `stacks/`). See DECISIONS.
-- **Open:** a kit PR leaves the repo's own copies behind until `ao sync`, so `scripts/verify`'s drift check fails
-  on it. Letting the check pass while those copies are untouched is a change to a check, so it waits on the owner.
+- **Drift check relaxed (the owner approved):** `scripts/verify` lets kit drift pass, with a note, while a branch
+  leaves the repo's own copies untouched. A branch that does change them must match the kit exactly. **After
+  merging a kit PR, run `ao sync agent-ops`** (or ask a session to "sync the kit"), then roll out to the projects.
 
 ## Projects
 - dst-syndicate, news-aggregator, montessori: kit 1.2.0 merged. 1.3.0 (the runner) waits for phase 2.

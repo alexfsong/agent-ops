@@ -8,7 +8,20 @@ python3 -m unittest discover -s tests
 echo "== shell syntax"
 for f in ops/mac/setup.sh stacks/*/setup stacks/*/verify scripts/verify; do bash -n "$f"; done
 echo "== kit drift (this repo against its own kit)"
-python3 bin/ao sync agent-ops --check
+# Agents may change the kit's source (kit/, stacks/) by PR; this repo's own copies follow after merge, with
+# `ao sync agent-ops` (the owner's decision, see DECISIONS). So drift passes with a note while this branch leaves
+# the copies alone. A branch that changes them must make them match the kit exactly.
+if ! python3 bin/ao sync agent-ops --check; then
+  base=$(git merge-base HEAD "origin/${DEFAULT_BRANCH:-main}" 2>/dev/null || git rev-parse -q --verify HEAD^1 2>/dev/null || git rev-parse HEAD)
+  live=$(python3 -c 'import json; d = json.load(open(".claude/agent-kit.json")); print(" ".join(d.get("managed", []) + ["CLAUDE.md", ".claude/settings.json", ".claude/agent-kit.json"]))')
+  # shellcheck disable=SC2086  # paths have no spaces
+  if git diff --quiet "$base" -- $live && [ -z "$(git status --porcelain -- $live)" ]; then
+    echo "   note: the kit is ahead of this repo's own copies. They follow after merge: ao sync agent-ops"
+  else
+    echo "   this branch changes the repo's own kit copies, so they must match the kit: run ao sync agent-ops" >&2
+    exit 1
+  fi
+fi
 echo "== secret scan"
 python3 scripts/agent/secret-scan
 python3 scripts/agent/agentkit.py stamp >/dev/null 2>&1 || true

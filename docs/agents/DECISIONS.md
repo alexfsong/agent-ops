@@ -7,7 +7,9 @@ Why things are the way they are. Newest first. One entry per decision: date, dec
   useless here. The repo's own live copies (`scripts/agent/`, `.github/workflows/`, `.claude/…`) stay guarded,
   symlinks are resolved, and the exemption can't name a root folder. The validator treats any loosening of a guard as
   blocking unless a criterion asks for it. The verdict comment lists every file in the PR that affects the guard.
-  Changes take effect only after a person runs `ao sync`. Alternative: build kit work only in steered sessions.
+  Changes take effect only after a person runs `ao sync`. So `scripts/verify` lets kit drift pass, with a note,
+  while a branch leaves the repo's own copies untouched; a branch that changes them must match the kit exactly.
+  Alternative: build kit work only in steered sessions.
   The cost of this choice is that an agent can propose weakening the guard shipped to every project, and only
   review catches it.
 - 2026-12-09 · **Queue work runs on GitHub Actions; steering happens in Claude cloud sessions; routines are dropped.**

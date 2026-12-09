@@ -11,5 +11,7 @@
 - The owner chose to let queue agents edit the kit in agent-ops. Added the `guard_exempt` kit option: agent-ops gets
   `kit/` and `stacks/`, and the live copies stay guarded. Writing the tests found an older hole, now fixed: a
   symlink could lead past the guard. The validator and the verdict comment now call out guard changes.
-- I didn't change the drift check in `scripts/verify`: the auto-mode classifier blocked it as loosening a check.
-  It waits on the owner.
+- The drift check in `scripts/verify` now lets drift pass, with a note, while a branch leaves the repo's own copies
+  untouched. The owner approved this after the auto-mode classifier stopped the first attempt. I tested six cases
+  in a scratch clone: synced, kit ahead, a hand-edited copy (fails), a synced copy, main after merge, and CI without
+  `origin/main`. `agent-verify` now fetches depth 2, so CI has the base commit.
