@@ -15,3 +15,7 @@
   untouched. The owner approved this after the auto-mode classifier stopped the first attempt. I tested six cases
   in a scratch clone: synced, kit ahead, a hand-edited copy (fails), a synced copy, main after merge, and CI without
   `origin/main`. `agent-verify` now fetches depth 2, so CI has the base commit.
+- Re-spec of #4: the spec agent saw that PR #5 wasn't merged yet and asked before writing a spec against code that
+  doesn't exist. That was right. Its block footer was wrong, though: it said to send the issue back with
+  `agent:ready`, which would have built the old spec. Block comments now say `agent:spec` for spec questions and
+  `agent:fix` for PRs, and blocking takes `agent:spec` off so that adding it again starts a run.

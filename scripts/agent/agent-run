@@ -290,9 +290,10 @@ def push(title: str, message: str, url: str, priority: str = "default", tags: st
 
 
 def escalate(gh: GitHub, n: int, url: str, why: str, remove=()) -> None:
-    gh.label(n, add=["agent:blocked"], remove=["agent:wip", "agent:now", "agent:ready", "agent:fix", "agent:validate", *remove])
-    gh.comment(n, f"{ak.BLOCK_HEADER}\n\n{why}\n\n_To send it back: comment what to change, remove `agent:blocked`, and add "
-                  f"`agent:ready` (an issue) or `agent:fix` (a PR)._")
+    hint = ak.send_back(gh.issue(n))  # before the labels change: it reads agent:spec
+    gh.label(n, add=["agent:blocked"], remove=["agent:wip", "agent:now", "agent:ready", "agent:fix", "agent:validate",
+                                               *ak.SPEC_LABELS, *remove])
+    gh.comment(n, f"{ak.BLOCK_HEADER}\n\n{why}\n\n{hint}")
     push(f"⛔ needs you: #{n}", why, url, "high", "no_entry")
 
 

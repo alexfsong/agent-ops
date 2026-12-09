@@ -357,6 +357,19 @@ def ci_state(repo: str, sha: str) -> str:
 # --------------------------------------------------------------------------- agent trail on an item
 FOOTER_TAG = "<!-- agent-kit -->"  # gh-agent puts it on every comment it writes
 BLOCK_HEADER = "### 🤖 Blocked: needs a human"
+
+
+def send_back(raw: dict) -> str:
+    """How a person sends a blocked item back, as the footer of the block comment. A spec question goes back to the
+    spec writer (agent:spec), never to agent:ready, which would build from an older spec."""
+    names = {lb["name"] for lb in raw.get("labels", [])}
+    if "pull_request" in raw:
+        how = "add `agent:fix`"
+    elif names & set(SPEC_LABELS):
+        how = "add `agent:spec` to get a new spec"
+    else:
+        how = "add `agent:ready` (or `agent:now`)"
+    return f"_To send it back: answer here, remove `agent:blocked`, and {how}._"
 SESSION_URL_RE = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")  # the footer wraps it in _italics_
 
 

@@ -233,6 +233,14 @@ class GuardNoteTest(unittest.TestCase):
         self.assertNotIn("ao sync", ar.guard_note([".github/workflows/ci.yml"]))
 
 
+class SendBackTest(unittest.TestCase):
+    def test_each_kind_of_item_goes_back_to_the_right_step(self):
+        self.assertIn("add `agent:spec`", ak.send_back(raw(4, ["agent:spec", "agent:blocked"])))
+        self.assertIn("add `agent:spec`", ak.send_back(raw(4, ["agent:needs-plan"])))
+        self.assertIn("add `agent:ready`", ak.send_back(raw(4, ["agent:wip"])))
+        self.assertIn("add `agent:fix`", ak.send_back(raw(6, ["agent:validate"], "pr")))
+
+
 class AfterTest(unittest.TestCase):
     ENV = {"RUN_URL": "https://github.com/me/proj/actions/runs/1", "DEFAULT_BRANCH": "main", "STARTED_AT": "2026-12-09T00:00:00Z"}
 
@@ -305,6 +313,15 @@ class AfterTest(unittest.TestCase):
         gh = FakeGitHub([raw(4, ["agent:proposed"])])
         gh._comments[4] = [{"body": ak.SPEC_TAG + "\n…", "created_at": "2026-12-09T01:00:00Z"}]
         self.assertEqual(ar.after(gh, self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="success")), ["spec posted"])
+
+    def test_a_spec_that_fails_twice_goes_back_to_the_spec_writer(self):
+        gh = FakeGitHub([raw(4, ["agent:spec"])])
+        e = self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="failure")
+        self.assertEqual(ar.after(gh, e), ["released for a retry"])
+        self.assertEqual(ar.after(gh, e), ["escalated"])
+        self.assertEqual(gh.labels(4), {"agent:blocked"}, "agent:spec comes off, so adding it again starts a run")
+        self.assertIn("add `agent:spec`", gh.comments(4)[-1]["body"])
+        self.assertNotIn("agent:ready", gh.comments(4)[-1]["body"])
 
     def test_an_old_spec_doesnt_count(self):
         gh = FakeGitHub([raw(4, ["agent:spec"])])
