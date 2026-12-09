@@ -40,33 +40,31 @@ Optional, on whichever environment you use:
 
 Pushes don't need anything here: they come from GitHub Actions, not from the cloud sessions.
 
-### 5. Routines: schedules and one-tap dispatch
-`ao routines` prints a sheet: one **worker** per project (schedule, environment, prompt), plus the **weekly
-review**. Create each one at claude.ai/code/routines (or `/schedule` in Claude Code), in the environment
-the sheet names. On Pro, stagger the workers across nights (`routines/README.md`, *Budget*).
+### 5. The queue runner (GitHub Actions)
+Queue work runs on GitHub's runners with your Claude login. The rules it follows are in
+[WORKFLOW.md](WORKFLOW.md). For each project:
+1. On the Mac, run `claude setup-token` once. It prints a long-lived token for your subscription.
+2. Run `ao secrets <project> --claude` and paste the token. This stores the `CLAUDE_CODE_OAUTH_TOKEN` secret,
+   creates the labels and sets the repo variable `AGENT_RUNNER=on`. `ao secrets --check` shows which projects have
+   the runner on. `ao secrets <project> --runner-off` pauses it.
+3. Install the Claude GitHub App on the repo if it isn't installed yet (step 1.4). The runner signs in as that app,
+   so its pushes and PRs trigger CI like yours do.
+4. Turn on branch protection for `main`: require a PR and the `agent-verify` check.
 
-**One-tap dispatch** (label `agent:now` in the GitHub app → an agent starts within a minute):
-1. Edit the project's worker routine → **Trigger +** → **API**. Copy the URL and generate a token (it's shown once).
-2. On the Mac: `ao secrets <project> --routine`, then paste both. They become that repo's Actions secrets.
-3. The repo's `agent-events` workflow now fires the routine when an issue gets `agent:now` (or a PR `agent:fix`).
-   It pushes "🚀 agent dispatched" with a button to the new session.
-
-Don't use the routine's own GitHub *issue* trigger for this. Issue triggers can't filter by label, so every
-label change, including the agent's own, would start a run.
+To see a run, open the repo's Actions tab → *agent-run*. Each run does one thing: write a spec, build an item, fix a
+PR or validate one. Its summary line says what it picked, and why.
 
 ## Running many agents
 
-There are three ways to start several at once. All of them respect `fleet` in `projects.json`
-(`max_parallel`, `per_project`):
-- **From anywhere:** open a session on agent-ops (Claude app → Code → agent-ops) and type `/fleet`. It reports
-  what every agent is doing and what needs you. `/fleet run` (or `run 3`, `run montessori`) starts sessions on
-  the approved queue. `/fleet answer dst-syndicate#12 use 10M` relays your answer, and `/fleet tell …` steers
-  a running agent. You can also hand it a fresh task: "have an agent add X to montessori".
-- **From the Mac:** `ao fleet` shows the plan and `ao fleet --run` starts them (`claude --cloud`, one per item).
-- **From the GitHub app:** label several issues `agent:now` (needs one-tap dispatch).
+- **Unattended:** the queue runner takes approved items one at a time per repo, around the clock. It stops starting
+  new work while the review budget (3 PRs waiting for you) is full. That paces it to your review time and your Pro
+  usage.
+- **Steering:** open a session on the repo in the Claude app (or `ao launch <project> <n> --cloud`) and type
+  `/next-task <n>`. It claims the item, so the runner leaves it alone, and you can talk to it as it works.
+- **Several at once by hand:** `/fleet run` in a session on agent-ops, or `ao fleet --run` on the Mac, starts cloud
+  sessions on the approved queue (limits: `fleet` in `projects.json`).
 
-Every agent is a separate cloud session drawing on the same plan limits as your own use. On Pro, 2 at a
-time is a sensible ceiling. Each one shows up in the Claude app, where you can open it and reply directly.
+Every agent, on Actions or in a session, draws on the same Pro usage as your own work.
 
 ## The Agents pane (live cockpit)
 
@@ -91,19 +89,24 @@ what they need: **Needs you** (with each question word for word), **Working** (w
 
 ## Daily and weekly
 
+- **Delegating:** file an idea as an issue and label it `agent:spec` (or `ao new P "title" --spec`). An agent writes
+  a spec and labels it `agent:proposed`, and you get a push. Read it on your phone:
+  - if it's right, label it `agent:ready` (or `agent:now` to go next);
+  - if it's not, comment what's wrong and label it `agent:spec` again.
+
+  An issue filed with the *Agent task* form, with real acceptance criteria, can go straight to `agent:ready`.
+- **Priority:** `prio:p0`–`p3` on approved items, and `agent:now` for "next".
 - **When a push arrives:**
-  - ⛔ *needs your answer*: tap **Session** and reply there. The agent records your answer on the issue and
-    carries on. Or answer on the issue and label it `agent:ready`.
-  - 👀 *PR ready*: review in the GitHub app. Merge it, or label it `agent:fix` with review comments.
-  - ❌ *CI failing*: open the session and say "fix CI", or label the PR `agent:fix`.
-- **Morning:** the Agents pane (`/fleet cockpit`), `/fleet` (phone) or `ao cockpit` (Mac) for the whole picture, then
-  `/fleet run` to put the day's approved items to work.
-- **Feeding the queue:** keep a few `agent:ready` items per project. Use `ao new P "title" --ready`
-  (`--now` jumps the queue; `--plan` asks for a plan first), or write the issue in the GitHub app and label it.
-- **Weekly:** read the *Weekly agent review* issue (filed in agent-ops by the review routine). Triage
-  `agent:proposed` items (label `agent:ready`, or close them), and skim each project's `PROGRESS.md`.
-- **Usage:** claude.ai → Settings → Usage. On Pro the limits are shared with your interactive use. If agents
-  starve your daytime work, run fewer at once (`fleet.max_parallel`) or cut the `ready` items.
+  - 👀 *ready for review*: the validator has already checked the PR against the spec; its verdict is a comment on the
+    PR. Merge it, or comment and label it `agent:fix`.
+  - ⛔ *needs you*: an agent asked a question, or the runner gave up after two tries. The issue says which and why.
+    Answer, then label `agent:ready` (or `agent:fix` on a PR).
+  - ❌ *CI failing*: label the PR `agent:fix`, or open a session on it.
+- **Steering:** when you want to watch or change course mid-task, open a cloud session on the repo and run
+  `/next-task <n>`. `/validate <pr>` gives you an independent check of any PR.
+- **Weekly:** read the *Weekly agent review* issue, triage `agent:proposed`, skim each project's `PROGRESS.md`.
+- **Usage:** claude.ai → Settings → Usage. If agents starve your daytime work, lower the review budget
+  (`kit_options.review_budget`) or pause the runner (`ao secrets <project> --runner-off`).
 
 ## Adding a project
 
@@ -114,9 +117,8 @@ cd ~/code/<repo> && scripts/verify               # make the seeded checks fit; e
 # edit CLAUDE.md (project part), docs/agents/ROADMAP.md, .claude/guard-patterns (repo-specific "never" rules)
 git switch -c claude/agent-kit && git add -A && git commit -m "Install agent kit" && git push -u origin HEAD
 ```
-Then open and merge the PR, and run `ao secrets <repo-name>` for pushes. Optionally add `worker_schedule` to
-its entry in `projects.json` and create the routine (`ao routines`). Add the repo to the weekly review
-routine's repositories.
+Then open and merge the PR, run `ao secrets <repo-name>` for pushes, and `ao secrets <repo-name> --claude` to turn on
+the queue runner. Add the repo to the weekly review routine's repositories.
 
 ## Per-project kit options
 
@@ -137,7 +139,9 @@ a commit on a `claude/agent-kit-<version>` branch and a PR, like any other chang
 | Symptom | Fix |
 |---|---|
 | No pushes | `ao secrets --check` should show *phone pushes: on*. Then look at the repo's Actions tab: an `agent-events` run per label change, with its log. Test ntfy: `curl -d test <your topic URL>` |
-| `agent:now` didn't start anything | `ao secrets --check` should show *one-tap dispatch: on*. A failed `agent-events` run (GitHub emails you) has the routine's error, usually an expired or regenerated token: run `ao secrets <project> --routine` again. |
+| `agent:now` didn't start anything | `ao secrets --check` should show *queue runner: on*. Open Actions → *agent-run*: the latest run's summary says what it picked and why (busy, review budget full, waiting for a spec). |
+| The runner keeps failing on an item | After two failures it labels the item `agent:blocked` and pushes. The failure comments link each run's log. Fix the cause, then label it `agent:ready`. |
+| The runner never pushes, opens PRs or labels | The Claude GitHub App isn't installed on the repo, or the token expired: run `claude setup-token` again, then `ao secrets <project> --claude`. |
 | `/fleet` can't see a project | That session isn't attached to the repo: `/fleet` adds it with `add_repo`. Approve the prompt. |
 | The Agents pane is gone | The session slept and restarted, and the mod doesn't load again by itself. Type `/fleet cockpit` again in that session. |
 | The Agents pane says it can't read the session list | It retries every 20 seconds. If it doesn't recover, the session has no session tools (a session on your Mac): use one in the Claude app's Code tab. |

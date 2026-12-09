@@ -68,13 +68,14 @@ carry a session link, so you can jump from an issue to the session that worked o
 
 | Host | Started by | Permissions |
 |---|---|---|
-| Cloud routine | schedule (claude.ai/code/routines), or one tap: `agent:now` → `agent-events` → the routine's API trigger | cloud sandbox; pushes only to `claude/*` |
+| Queue runner (GitHub Actions) | a label (`agent:spec`, `agent:ready`, `agent:now`, `agent:fix`), the schedule every 2 h, or the previous step: see [WORKFLOW.md](WORKFLOW.md) | a fresh GitHub runner, signed in as the Claude GitHub App; the kit's guard and stop gate; a step timeout and `--max-turns`; one run at a time per repo |
 | Cloud, many at once | `/fleet run` in a session on agent-ops (session tools), or `ao fleet --run` (`claude --cloud` per item) | same |
 | Cloud on demand | `ao launch P N --cloud`, or a session started in the Claude app | same |
 | Mac, interactive | `ao launch P [N]` or plain `claude` | your usual prompts |
 
-Everything unattended runs in the cloud. The headless Mac loop and the Docker runner were retired: the Mac has
-8 GB of RAM, and cloud sessions are sandboxed already.
+Unattended work runs on the queue runner; cloud sessions are for steering (you're there). The headless Mac loop,
+the Docker runner and the worker routines were retired: the runner has timeouts, retries and concurrency built in,
+and the kit installs it with `ao sync`.
 
 ## 4. Views: what's going on
 

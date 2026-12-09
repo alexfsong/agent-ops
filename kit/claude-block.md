@@ -7,7 +7,7 @@
 - `docs/agents/journal/`: one entry per session.
 - `docs/agents/ROADMAP.md`: goals.
 
-**Work queue.** GitHub issues plus `agent:*` labels; the protocol is in `docs/agents/README.md`. Use `scripts/agent/gh-agent` for GitHub, because `gh issue` and `gh pr` don't work in cloud sessions. Skills: `/next-task`, `/plan-issue`, `/groom`, `/wrap-up`. Subagents: `verifier`, `reviewer`.
+**Work queue.** GitHub issues plus `agent:*` labels; the protocol is in `docs/agents/README.md`. Use `scripts/agent/gh-agent` for GitHub, because `gh issue` and `gh pr` don't work in cloud sessions. Skills: `/next-task`, `/spec`, `/validate`, `/groom`, `/wrap-up`. Subagents: `verifier`, `reviewer`.
 
 **Definition of done:**
 1. `scripts/verify` passes.

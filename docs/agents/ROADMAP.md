@@ -4,44 +4,45 @@ Humans own this file; agents propose changes in PRs. `/groom` turns roadmap item
 
 ## Goals
 - Agents work around the clock on every active project, paced to what the Claude Pro plan allows.
-- From the phone I can see what each agent is working on, answer it, unstick one that hangs, and set what
-  comes next. GitHub is the board, ntfy pushes reach me, the Claude app is where I talk to a session.
+- I delegate by approving specs, set priority with labels, and get back PRs that are small, verified and already
+  checked by an independent validator. GitHub is the board, ntfy pushes reach me, and the Claude app is where I
+  steer a session when I want to.
 - Adding a project takes one command (`ao bootstrap`) and stays in sync (`ao sync`).
 
 ## Done
 - [x] Kit 1.0–1.2: hooks, guard, queue protocol, skills, CI, memory files, `agent-events` pushes and one-tap dispatch
 - [x] Control plane: `ao` CLI, `/fleet`, routines, weekly report, the Agents pane (desktop only)
 - [x] Retired: Grafana/OTel stack, Docker runner, `ao loop`, the snapshot sessions dashboard (see DECISIONS)
+- [ ] Spec-driven agents on GitHub Actions, with an independent validator (the build plan below)
 
-## Redesign: GitHub as the board (2026-12-09)
+## Build plan: spec-driven agents on GitHub Actions (2026-12-09)
 
-**Phase 0: running for real.** Merge the kit 1.2.0 branches. Create each project's worker routine and API trigger
-(`ao routines`, then `ao secrets <p> --routine`). Re-run `ops/mac/setup.sh`. Run one real item end to end.
+The design is in [docs/WORKFLOW.md](../WORKFLOW.md). Queue work runs on GitHub Actions; you steer in Claude
+cloud sessions when you want to. No routines.
 
-**Phase 1: the board and stuck detection.** A GitHub Actions cron in agent-ops (every 15 min, the default
-`GITHUB_TOKEN` plus a read token for the project repos, no Claude tokens) rewrites one pinned *Agent board* issue:
-working, needs you, review, up next, stuck, each line linking the issue, PR and session. Stuck rules, checked from
-GitHub alone:
-- *silent*: `agent:wip` with no push and no comment for 2 h;
-- *gone*: the session ended without a PR or a question (claim comment, no hand-off, no activity for 30 min);
-- *looping*: wip for more than 6 h, or 3 failed `agent-verify` runs on its branch.
-A stuck item gets `agent:stuck` and one ntfy push.
+**Phase 1: the loop, in agent-ops first.** Labels `agent:spec` and `agent:validate`; skills `/spec` and `/validate`;
+`gh-agent spec`; the `agent-run` script (plan, hand-off) and workflow; `ao secrets --claude`; the review packet in
+the PR template. *Done when:* one real agent-ops issue goes spec → approval → PR → validator → merge on Actions,
+and we've confirmed what the workflow assumes (see "First run checks" in PROGRESS).
 
-**Phase 2: unstick by restarting.** Labels are commands: `agent:retry` releases the claim and fires the worker
-routine again (resuming the `claude/issue-<n>` branch); `agent:park` releases it and takes it off the queue. The
-board does one automatic retry per item, then marks it *needs you*.
+**Phase 2: roll out.** `ao sync` to dst-syndicate, news-aggregator and montessori, one at a time, each with its
+token and `AGENT_RUNNER=on`. Retire the worker routines and the routine dispatch in `agent-events`.
+*Done when:* each project has had one item merged through the loop.
 
-**Phase 3: priority.** `prio:p1`/`p2`/`p3` set the order inside each project; `agent:now` jumps the queue.
-`projects.json` holds the concurrency limit and per-project weights. The board shows the next five in pick order,
-so changing a label on the phone visibly reorders the queue. The cron starts the next item through the routine
-API trigger whenever fewer than `fleet.max_parallel` are running.
+**Phase 3: planning.** `/plan-week`, run weekly on Actions: for each project it reads the ROADMAP, the milestones
+and last week's PRs, and proposes the next specs within your weekly review budget, weighted by project.
+GitHub milestones mirror the ROADMAP goals. *Done when:* a week's planning takes 20 minutes on the phone.
 
-**Phase 4: supervisor (optional).** A routine twice a day reads the board, comments on stuck items with a guess
-at why, grooms proposals, and writes a short digest push.
+**Phase 4: knowing how it's going.** A weekly report and a pinned board issue, both from a scheduled Action with
+no model involved. They show milestone progress, merged PRs, first-pass validation rate, rework, stuck items and
+what's next. A morning push lists what's waiting on you. *Done when:* "how's montessori going?" is answered by one
+issue.
 
-**Pacing for Pro.** At most 2 agents at once (`fleet.max_parallel`), 1 per project. Worker schedules are spread
-across the day so 5-hour usage windows don't all hit at once. A session that hits the limit leaves its item
-`agent:wip`; the stuck rules treat it as *gone* only after the window resets.
+**Phase 5: tune.** After two weeks of real runs, adjust the spec format, sizes, review budget and schedule.
+
+**Pacing for Pro.** One agent run at a time per repo. A wake-up every 2 hours, plus a chained wake-up after each
+successful step. New work stops while the review budget is full. Hitting the usage limit releases the item for a
+later retry.
 
 ## Ideas / someday
 - A `stacks/` entry per new toolchain as projects need them (go, rust, swift).

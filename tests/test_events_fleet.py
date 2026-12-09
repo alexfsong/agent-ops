@@ -112,7 +112,8 @@ class SecretsTest(unittest.TestCase):
         def fake_run(cmd, **kw):
             calls.append((cmd, kw.get("input")))
             return subprocess.CompletedProcess(cmd, 0, "", "")
-        a = mock.Mock(names=[], check=False, routine="--routine" in argv)
+        a = mock.Mock(names=[], check=False, routine="--routine" in argv, claude="--claude" in argv,
+                      runner_off="--runner-off" in argv)
         with mock.patch.object(ao, "load_config", return_value=json.loads(json.dumps(self.CFG))), \
                 mock.patch.object(ao, "user_env", side_effect=lambda n: env_values.get(n)), \
                 mock.patch.object(ao.shutil, "which", return_value="/usr/bin/gh"), \
@@ -125,6 +126,18 @@ class SecretsTest(unittest.TestCase):
     def test_values_go_through_stdin_only(self):
         calls = self.run_cmd([], {"AGENT_NTFY_URL": "https://ntfy.sh/secret-topic"})
         self.assertEqual(calls, [(["gh", "secret", "set", "AGENT_NTFY_URL", "-R", "me/a"], "https://ntfy.sh/secret-topic")])
+
+    def test_claude_token_turns_the_runner_on(self):
+        calls = self.run_cmd(["--claude"], {})
+        secret = [c for c in calls if c[0][:3] == ["gh", "secret", "set"]]
+        self.assertEqual(secret, [(["gh", "secret", "set", "CLAUDE_CODE_OAUTH_TOKEN", "-R", "me/a"], "tok-123")])
+        self.assertTrue(all("tok-123" not in " ".join(c[0]) for c in calls))  # never on a command line
+        var = [c for c in calls if "actions/variables/AGENT_RUNNER" in " ".join(c[0])]
+        self.assertEqual(json.loads(var[0][1]), {"name": "AGENT_RUNNER", "value": "on"})
+
+    def test_runner_off(self):
+        calls = self.run_cmd(["--runner-off"], {})
+        self.assertEqual([json.loads(c[1]) for c in calls], [{"name": "AGENT_RUNNER", "value": "off"}])
 
     def test_routine_trigger(self):
         url = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABC/fire"

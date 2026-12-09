@@ -42,8 +42,8 @@ PROJECTS_FILE = Path(os.environ.get("AO_PROJECTS", AO_HOME / "projects.json"))
 LOG_DIR = Path(os.environ.get("AO_LOG_DIR", Path.home() / ".agent-ops" / "logs"))
 KIT_HOOK_MARK = "/.claude/hooks/kit/"
 BLOCK_START, BLOCK_END = "<!-- agent-kit:start", "<!-- agent-kit:end -->"
-ICON = {"fix": "🔧", "now": "⚡", "ready": "✅", "wip": "🏗️", "blocked": "⛔", "review": "👀",
-        "needs-plan": "📝", "proposed": "💡", "human-only": "🙅"}
+ICON = {"validate": "🔍", "fix": "🔧", "now": "⚡", "ready": "✅", "wip": "🏗️", "blocked": "⛔", "review": "👀",
+        "spec": "📝", "proposed": "💡", "human-only": "🙅"}
 
 
 # --------------------------------------------------------------------------- config
@@ -449,19 +449,19 @@ def cockpit_text(data: dict, md=False) -> str:
     else:
         out.append(hdr)
         out += [f"{n:<18}" + "".join(f"{c[s]:>9}" for s in states) + f"{cis:>14}{m:>11}" for n, c, cis, m in rows]
-    needs = [i for i in items if i["state"] in ("blocked", "proposed", "needs-plan") or i.get("stale")]
+    needs = [i for i in items if i["state"] in ("blocked", "proposed") or i.get("stale")]
     review = [(p, x) for p, v in prs.items() for x in v["open"]]
     out += ["", "## Needs you" if md else "NEEDS YOU"]
     if not needs and not review:
         out.append("  nothing. 🎉")
-    order = ["blocked", "wip", "needs-plan", "proposed"]
+    order = ["blocked", "wip", "proposed"]
     for i in sorted(needs, key=lambda x: (order.index(x["state"]) if x["state"] in order else 9, -x["idle_h"])):
         if i["state"] == "blocked":
             out.append(f"  {_fmt_item(i, 55)}  → answer: {i.get('session_url') or i['url']}")
             if i.get("question"):
                 out.append("      “" + " ".join(i["question"].split())[:150] + "”")
             continue
-        what = {"proposed": "approve (agent:ready) or close", "needs-plan": "waiting for /plan-issue",
+        what = {"proposed": "read the spec: approve (agent:ready) or comment and agent:spec",
                 "wip": "stale: no update in 24h+"}.get(i["state"], "")
         out.append(f"  {_fmt_item(i, 55)}  → {what} · {i['url']}")
     for p, x in sorted(review, key=lambda t: -t[1]["idle_h"]):
@@ -580,7 +580,7 @@ def cmd_new(a):
     labels = [f"prio:{a.prio}", f"type:{a.type}"] + ([f"size:{a.size}"] if a.size else [])
     labels += ["agent:ready"] if a.ready or a.now else []
     labels += ["agent:now"] if a.now else []
-    labels += ["agent:needs-plan"] if a.plan else []
+    labels += ["agent:spec"] if a.spec else []
     body = Path(a.body_file).read_text() if a.body_file else (a.body or "")
     if not body:
         body = "## Goal\n\n## Acceptance criteria\n- [ ] \n\n## How to verify\n"
@@ -660,9 +660,28 @@ def set_repo_secret(repo: str, name: str, value: str) -> None:
         sys.exit(f"ao: setting {name} on {repo} failed: {(r.stderr or r.stdout).strip()[:200]}")
 
 
+def repo_variable(repo: str, name: str) -> str:
+    try:
+        return (ak.api("GET", f"repos/{repo}/actions/variables/{name}") or {}).get("value", "")
+    except ak.GitHubError as e:
+        if e.status == 404:
+            return ""
+        raise
+
+
+def set_repo_variable(repo: str, name: str, value: str) -> None:
+    try:
+        ak.api("PATCH", f"repos/{repo}/actions/variables/{name}", {"name": name, "value": value})
+    except ak.GitHubError as e:
+        if e.status != 404:
+            raise
+        ak.api("POST", f"repos/{repo}/actions/variables", {"name": name, "value": value})
+
+
 def cmd_secrets(a):
-    """Secrets for each project's agent-events workflow: AGENT_NTFY_URL (phone pushes) for every project, or
-    a worker routine's API trigger (--routine NAME: one-tap dispatch by label)."""
+    """Secrets for each project's workflows: AGENT_NTFY_URL (phone pushes) for every project; with --claude, the
+    queue runner's Claude login (CLAUDE_CODE_OAUTH_TOKEN) plus the variable AGENT_RUNNER=on; with --runner-off,
+    the runner paused; or a worker routine's API trigger (--routine NAME)."""
     cfg = load_config()
     ps = projects(cfg, a.names or None)
     if a.check:
@@ -672,11 +691,28 @@ def cmd_secrets(a):
             except ak.GitHubError as e:
                 print(f"  ! {p['name']}: {str(e)[:120]}")
                 continue
-            dispatch = {"AGENT_ROUTINE_FIRE_URL", "AGENT_ROUTINE_TOKEN"} <= have
-            print(f"{p['name']:<18} phone pushes: {'on ' if 'AGENT_NTFY_URL' in have else 'off'}   one-tap dispatch: {'on' if dispatch else 'off'}")
+            runner = "on" if "CLAUDE_CODE_OAUTH_TOKEN" in have and repo_variable(p["repo"], "AGENT_RUNNER") == "on" else "off"
+            print(f"{p['name']:<18} phone pushes: {'on ' if 'AGENT_NTFY_URL' in have else 'off'}   queue runner: {runner}")
         return
     if not shutil.which("gh"):
         sys.exit("ao: needs the gh CLI, signed in (gh auth login)")
+    if a.runner_off:
+        for p in ps:
+            set_repo_variable(p["repo"], "AGENT_RUNNER", "off")
+            print(f"✓ {p['repo']}: queue runner paused (AGENT_RUNNER=off). `ao secrets {p['name']} --claude` turns it back on.")
+        return
+    if a.claude:
+        import getpass
+        print("Paste the token `claude setup-token` printed (a long-lived login for your Claude subscription).")
+        token = getpass.getpass("Token (hidden): ").strip()
+        if not token:
+            sys.exit("ao: no token given")
+        for p in ps:
+            set_repo_secret(p["repo"], "CLAUDE_CODE_OAUTH_TOKEN", token)
+            ak.ensure_labels(p["repo"])
+            set_repo_variable(p["repo"], "AGENT_RUNNER", "on")
+            print(f"✓ {p['repo']}: queue runner on. Label an issue agent:spec, agent:ready or agent:now to start it.")
+        return
     if a.routine:
         if len(ps) != 1:
             sys.exit("ao: --routine takes exactly one project")
@@ -744,9 +780,11 @@ def main():
     s.add_argument("--per-project", type=int); s.add_argument("--project", action="append"); s.add_argument("--json", action="store_true")
     s.add_argument("--run", action="store_true", help="start them as cloud sessions (claude --cloud)"); s.set_defaults(fn=cmd_fleet)
     s = sp.add_parser("secrets"); s.add_argument("names", nargs="*"); s.add_argument("--routine", action="store_true")
+    s.add_argument("--claude", action="store_true", help="store the queue runner's Claude login and turn the runner on")
+    s.add_argument("--runner-off", action="store_true", help="pause the queue runner (AGENT_RUNNER=off)")
     s.add_argument("--check", action="store_true"); s.set_defaults(fn=cmd_secrets)
     s = sp.add_parser("new"); s.add_argument("project"); s.add_argument("title"); s.add_argument("--body"); s.add_argument("--body-file")
-    s.add_argument("--ready", action="store_true"); s.add_argument("--now", action="store_true"); s.add_argument("--plan", action="store_true")
+    s.add_argument("--ready", action="store_true"); s.add_argument("--now", action="store_true"); s.add_argument("--spec", "--plan", dest="spec", action="store_true", help="have an agent write a spec for you to approve first")
     s.add_argument("--prio", default="p2", choices=["p0", "p1", "p2", "p3"]); s.add_argument("--type", default="feature",
                    choices=["feature", "bug", "chore", "docs", "research"]); s.add_argument("--size", choices=["s", "m", "l"]); s.set_defaults(fn=cmd_new)
     s = sp.add_parser("dispatch"); s.add_argument("project"); s.add_argument("number", type=int); s.add_argument("--now", action="store_true"); s.set_defaults(fn=cmd_dispatch)
