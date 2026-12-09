@@ -6,10 +6,11 @@ body:
     attributes:
       value: |
         Write it so a capable engineer with no context could finish it in one sitting.
-        Labels to dispatch it:
+        With testable acceptance criteria below, it can go straight to the queue. Labels:
+        - **`agent:spec`**: an agent writes a spec (criteria, approach, tasks) for you to approve first. Use this
+          when you've only got a rough idea.
         - **`agent:ready`**: an agent may pick it up on its next run.
-        - **`agent:now`**: dispatch it immediately.
-        - **`agent:needs-plan`**: an agent writes a plan for you to approve first.
+        - **`agent:now`**: it goes next.
   - type: textarea
     id: goal
     attributes:
@@ -21,12 +22,11 @@ body:
     id: criteria
     attributes:
       label: Acceptance criteria
-      description: Checkable statements. A reviewer should be able to tick each one.
+      description: Statements someone else can check, each with its evidence (a test, a command and its output).
+        An independent validator checks the PR against these. Leave them empty and label `agent:spec` to have them written.
       value: |
-        - [ ] 
-        - [ ] 
-    validations:
-      required: true
+        - [ ] AC1: 
+        - [ ] AC2: 
   - type: textarea
     id: context
     attributes:

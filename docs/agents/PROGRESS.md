@@ -1,30 +1,42 @@
 # Progress
 
 ## State (2026-12-09)
-- **Redesign under way: GitHub is the board, ntfy the alarm** (ROADMAP). Agents run as cloud sessions; nothing runs
-  on the Mac. `/fleet` in a session on agent-ops starts and steers many of them. The `agent-events` workflow in each
-  repo pushes to ntfy and fires the worker routine on `agent:now`.
-- `ao cockpit` shows each item's agent session link (`--json` for `/fleet`). `ao fleet` plans and starts agents
-  within `fleet` limits (2 at once, 1 per project: paced for Pro). `ao secrets` sets the Actions secrets. `ao links`
-  gives GitHub searches for the phone. `ao launch P [N] [--cloud]` starts one by hand.
-- **Agents pane**: `plugins/agent-cockpit`, a mod loaded by `/fleet cockpit`. Desktop app only: the phone app
-  doesn't draw mod panes. Tests: `claude plugin test plugins/agent-cockpit` (8), run by `tests/test_cockpit_mod.py`
-  when `claude` is installed.
-- Retired 2026-12-09: Grafana/OTel (`ops/observability`), the Docker runner, `ao loop/telemetry/dashboard/board`,
-  the snapshot sessions dashboard and `/fleet refresh`. `setup.sh` offers to turn off a leftover localhost telemetry
-  export; `ao doctor` flags one.
+- **Spec-driven agents on GitHub Actions** (kit 1.3.0, branch `claude/actions-runner`; design in `docs/WORKFLOW.md`).
+  `agent:spec` → `/spec` posts a spec → a person approves (`agent:ready`/`agent:now`) → `/next-task` builds a draft
+  PR (`agent:validate`) → `/validate`, a fresh read-only agent, checks it against the spec → the runner promotes it to
+  `agent:review` only if `scripts/verify` passes too. Fix loop: one automatic round, then *needs you*.
+  `scripts/agent/agent-run` makes every decision in plain code (`tests/test_agent_run.py`).
+- Steering: a cloud session on the repo with `/next-task <n>`. `/fleet` and the Agents pane stay for watching many
+  sessions (the pane is desktop only).
+- `ao secrets <p> --claude` stores the runner's Claude login and sets `AGENT_RUNNER=on`. `--runner-off` pauses the
+  runner.
+- Retired 2026-12-09: Grafana/OTel, the Docker runner, `ao loop/telemetry/dashboard/board`, the snapshot dashboard.
+  Worker routines are next (phase 2).
+
+## First run checks (phase 1 "done when")
+The workflow assumes these; the first real run on agent-ops confirms each one:
+1. The kit's hooks (SessionStart, guard, stop gate) run inside `claude-code-action`.
+2. `gh-agent` is signed in inside the agent step, and the agent's PRs come from `claude[bot]`, so `agent-verify` runs
+   on them.
+3. `git push` works with `persist-credentials: false`, because the action sets up its own git auth.
+4. `AGENT_RUNNER=actions` reaches the agent's shell: PRs open as drafts labeled `agent:validate`.
+5. `--json-schema` fills `structured_output`, and `--disallowedTools` keeps the validator read-only.
+6. Marking a PR ready (GraphQL) and starting the next run (`workflow_dispatch`) work with `GITHUB_TOKEN`.
+7. What a usage-limit failure looks like in the execution file (`LIMIT_RE` in `agent-run`).
 
 ## Projects
-- dst-syndicate, news-aggregator, montessori: kit 1.1.0 merged; 1.2.0 on `claude/agent-kit-1.2.0` (not merged).
+- dst-syndicate, news-aggregator, montessori: kit 1.2.0 merged. 1.3.0 (the runner) waits for phase 2.
 - news-aggregator: `allow_default_push: digests/**, state/**`. Its digest routine pushes from inside the CLI (the
   guard never sees it). Worker routine Tue/Fri in Default (no Resend key there, so issue work can't send email).
 - montessori: `session_start: quiet`. No worker schedule: agents only take issues you file or `/fleet run`.
 - agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 
 ## Next up
-- Phase 0 (needs you): create the worker routines and API triggers (`ao routines`, `ao secrets <p> --routine`),
-  re-run `ops/mac/setup.sh` on the Mac, then run one real item end to end.
-- Phase 1: the board Action and stuck rules (ROADMAP).
+- Merge `claude/actions-runner`. The workflow only runs from the default branch.
+- You, on the Mac: `claude setup-token`, then `ao secrets agent-ops --claude`.
+- First real item: file an agent-ops issue, label it `agent:spec`, approve the spec, and watch it through. Go through
+  the first run checks above and fix what's off.
+- Phase 2: roll out to the projects; retire the worker routines and the routine dispatch in `agent-events`.
 
 ## Gotchas
 - The Agents pane mod lives in the session's machine (`~/.claude/dev-mods/<session>/`), not in the repo's plugin

@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1.2.0"
+KIT_VERSION = "1.3.0"
 API_TIMEOUT = int(os.environ.get("AGENTKIT_API_TIMEOUT", "60"))
 STALE_WIP_HOURS = 24
 
@@ -34,13 +34,14 @@ STALE_WIP_HOURS = 24
 # The workflow's state machine lives in GitHub labels (see docs/agents/README.md).
 LABELS = [
     ("agent:ready", "0e8a16", "Approved: an agent may pick this up"),
-    ("agent:now", "d93f0b", "Dispatch now: jumps the queue (and can fire a routine)"),
+    ("agent:now", "d93f0b", "Dispatch now: jumps the queue"),
     ("agent:wip", "fbca04", "Claimed by an agent session"),
     ("agent:blocked", "b60205", "Agent is waiting for a human answer"),
+    ("agent:validate", "1d76db", "Draft PR: an independent agent checks it against the spec"),
     ("agent:review", "5319e7", "Agent opened a PR: waiting for human review"),
     ("agent:fix", "e99695", "PR: changes requested; an agent should address the review"),
-    ("agent:proposed", "c5def5", "Suggested by an agent: a human decides"),
-    ("agent:needs-plan", "bfd4f2", "Write an implementation plan before building"),
+    ("agent:proposed", "c5def5", "Suggested by an agent, or a spec to approve: a human decides"),
+    ("agent:spec", "bfd4f2", "Write a spec for a human to approve before anything is built"),
     ("human-only", "000000", "Agents must not work on this"),
     ("prio:p0", "b60205", "Drop everything"),
     ("prio:p1", "d93f0b", "High priority"),
@@ -58,7 +59,8 @@ LABELS = [
 PRIO_RANK = {"prio:p0": 0, "prio:p1": 1, "prio:p2": 2, "prio:p3": 3}
 DEFAULT_PRIO = 2
 ACTIONABLE = {"fix": 0, "now": 1, "ready": 2}  # queue buckets, in order
-STATES = ["fix", "now", "ready", "wip", "blocked", "review", "needs-plan", "proposed", "human-only"]
+STATES = ["validate", "fix", "now", "ready", "wip", "blocked", "review", "spec", "proposed", "human-only"]
+SPEC_LABELS = ("agent:spec", "agent:needs-plan")  # agent:needs-plan: the kit-1.2 name, still honoured
 
 
 def now_utc() -> dt.datetime:
@@ -240,6 +242,8 @@ def classify(repo: str, raw: dict, weight: float = 1.0) -> dict:
         state = "blocked"
     elif "agent:wip" in ls:
         state = "wip"
+    elif kind == "pr" and "agent:validate" in ls:
+        state = "validate"
     elif kind == "pr" and "agent:fix" in ls:
         state = "fix"
     elif "agent:now" in ls:
@@ -248,8 +252,8 @@ def classify(repo: str, raw: dict, weight: float = 1.0) -> dict:
         state = "ready"
     elif "agent:review" in ls:
         state = "review"
-    elif "agent:needs-plan" in ls:
-        state = "needs-plan"
+    elif ls & set(SPEC_LABELS):
+        state = "spec"
     elif "agent:proposed" in ls:
         state = "proposed"
     else:
@@ -260,6 +264,7 @@ def classify(repo: str, raw: dict, weight: float = 1.0) -> dict:
         "labels": labels, "state": state, "prio": prio, "weight": weight,
         "created_at": raw.get("created_at"), "updated_at": raw.get("updated_at"),
         "author": (raw.get("user") or {}).get("login"), "comments": raw.get("comments", 0),
+        "author_association": raw.get("author_association", ""), "body": raw.get("body") or "",
     }
     item["age_h"] = round(hours_since(item["created_at"]), 1)
     item["idle_h"] = round(hours_since(item["updated_at"]), 1)
@@ -285,6 +290,50 @@ def sort_key(item: dict):
 
 def build_queue(items: list[dict]) -> list[dict]:
     return sorted((i for i in items if _bucket(i) < 9), key=sort_key)
+
+
+# --------------------------------------------------------------------------- specs and readiness
+SPEC_TAG = "<!-- agent-spec -->"  # `gh-agent spec` starts every spec comment with it
+VALIDATE_TAG = "<!-- agent-validate -->"  # the runner's verdict comments: VALIDATE_TAG + " pass" or " fail"
+FAILED_TAG = "<!-- agent-run:failed -->"  # the runner's comment when a run ends without a hand-off
+TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+_CRITERIA_RE = re.compile(r"^#+\s*acceptance criteria\s*$(.*?)(?=^#+\s|\Z)", re.I | re.M | re.S)
+_CHECKBOX_RE = re.compile(r"^[ \t]*[-*][ \t]*\[[ xX]\][ \t]*(?!AC\d+[:.)]?[ \t]*$)\S", re.M)  # "AC1:" alone is a placeholder
+
+
+def is_bot(user: dict | None) -> bool:
+    user = user or {}
+    return user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]")
+
+
+def latest_spec(comments: list[dict]) -> dict | None:
+    """The newest spec comment (posted with `gh-agent spec`), or None."""
+    specs = [c for c in comments if (c.get("body") or "").lstrip().startswith(SPEC_TAG)]
+    return specs[-1] if specs else None
+
+
+def has_criteria(body: str) -> bool:
+    """True when an issue body has an "Acceptance criteria" section with at least one filled-in checkbox
+    (the Agent task form writes one)."""
+    m = _CRITERIA_RE.search(body or "")
+    return bool(m and _CHECKBOX_RE.search(m.group(1)))
+
+
+def is_specified(body: str, comments: list[dict]) -> bool:
+    """Definition of ready: an approved spec comment, or acceptance criteria in the issue itself."""
+    return latest_spec(comments) is not None or has_criteria(body)
+
+
+def last_human_label_at(events: list[dict], labels) -> str:
+    """When a person (not a bot) last added one of `labels` (from the issue events API); "" if never."""
+    times = [e.get("created_at") or "" for e in events
+             if e.get("event") == "labeled" and (e.get("label") or {}).get("name") in labels and not is_bot(e.get("actor"))]
+    return max(times, default="")
+
+
+def count_tagged(comments: list[dict], tag: str, since: str = "") -> int:
+    """Comments that start with `tag`, posted after `since` (an ISO time; "" = ever)."""
+    return sum(1 for c in comments if (c.get("body") or "").lstrip().startswith(tag) and (c.get("created_at") or "") > since)
 
 
 def ci_state(repo: str, sha: str) -> str:

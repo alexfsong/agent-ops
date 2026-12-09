@@ -1,0 +1,286 @@
+"""The queue runner's decisions (kit/managed/scripts/agent/agent-run) and the spec helpers in agentkit.
+Everything here is plain code, so a fake GitHub stands in for the real one."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+AGENT_DIR = ROOT / "kit" / "managed" / "scripts" / "agent"
+sys.path.insert(0, str(AGENT_DIR))
+import agentkit as ak  # noqa: E402
+
+loader = importlib.machinery.SourceFileLoader("agent_run", str(AGENT_DIR / "agent-run"))
+ar = importlib.util.module_from_spec(importlib.util.spec_from_loader("agent_run", loader))
+loader.exec_module(ar)
+
+REPO = "me/proj"
+OPTS = {"review_budget": 3, "max_wip": 1, "max_turns": dict(ar.MAX_TURNS)}
+CRITERIA = "## Acceptance criteria\n- [ ] AC1: `x --help` prints usage\n"
+HUMAN, BOT = {"login": "me", "type": "User"}, {"login": "github-actions[bot]", "type": "Bot"}
+
+
+def raw(n, labels, kind="issue", body="", created="2026-12-01T00:00:00Z", updated=None):
+    r = {"number": n, "title": f"t{n}", "labels": [{"name": x} for x in labels], "created_at": created,
+         "updated_at": updated or ak.now_utc().isoformat(), "body": body, "html_url": f"https://github.com/{REPO}/issues/{n}",
+         "user": {"login": "me"}, "author_association": "OWNER"}
+    if kind == "pr":
+        r["pull_request"] = {}
+    return r
+
+
+class FakeGitHub(ar.GitHub):
+    def __init__(self, raws, comments=None, events=None, prs=None):
+        super().__init__(REPO)
+        self.raws = {r["number"]: r for r in raws}
+        self._comments, self._events, self._prs = comments or {}, events or {}, prs or {}
+        self.log = []
+
+    def items(self):
+        return [i for i in (ak.classify(REPO, r) for r in self.raws.values()) if i["state"] != "other"]
+
+    def comments(self, n):
+        return self._comments.setdefault(n, [])
+
+    def events(self, n):
+        return self._events.get(n, [])
+
+    def pr(self, n):
+        return self._prs[n]
+
+    def issue(self, n):
+        return self.raws[n]
+
+    def open_prs(self):
+        return list(self._prs.values())
+
+    def comment(self, n, body):
+        self.comments(n).append({"body": body, "created_at": ak.now_utc().isoformat().replace("+00:00", "Z"), "user": BOT})
+        self.log.append(("comment", n, body))
+
+    def label(self, n, add=(), remove=()):
+        cur = {x["name"] for x in self.raws[n]["labels"]}
+        cur = (cur - set(remove)) | set(add)
+        self.raws[n]["labels"] = [{"name": x} for x in sorted(cur)]
+        self.log.append(("label", n, sorted(add), sorted(remove)))
+
+    def ready_for_review(self, n):
+        self.log.append(("ready", n))
+
+    def dispatch(self, ref, number, mode):
+        self.log.append(("dispatch", str(number), mode))
+
+    def labels(self, n):
+        return {x["name"] for x in self.raws[n]["labels"]}
+
+
+def pr(n, ref="claude/issue-3-x", head_repo=REPO, labels=(), body="Closes #3"):
+    return {"number": n, "head": {"ref": ref, "repo": {"full_name": head_repo}}, "labels": [{"name": x} for x in labels],
+            "body": body, "node_id": f"PR_{n}"}
+
+
+class SpecHelpersTest(unittest.TestCase):
+    def test_criteria_need_real_text(self):
+        self.assertTrue(ak.has_criteria(CRITERIA))
+        self.assertFalse(ak.has_criteria("### Acceptance criteria\n\n- [ ] AC1: \n- [ ] AC2: \n"))  # the form's placeholders
+        self.assertFalse(ak.has_criteria("Please add X"))
+        self.assertFalse(ak.has_criteria("### Acceptance criteria\n\n- [ ] \n## Notes\n- [ ] not a criterion"))
+
+    def test_a_spec_comment_makes_an_issue_ready(self):
+        spec = {"body": ak.SPEC_TAG + "\n## Goal\n…"}
+        self.assertTrue(ak.is_specified("vague", [{"body": "hi"}, spec]))
+        self.assertFalse(ak.is_specified("vague", [{"body": "a spec pasted mid-text " + ak.SPEC_TAG}]))
+
+    def test_only_people_count_as_approval(self):
+        ev = [{"event": "labeled", "label": {"name": "agent:ready"}, "actor": HUMAN, "created_at": "2026-12-02T00:00:00Z"},
+              {"event": "labeled", "label": {"name": "agent:ready"}, "actor": BOT, "created_at": "2026-12-03T00:00:00Z"}]
+        self.assertEqual(ak.last_human_label_at(ev, ("agent:ready", "agent:now")), "2026-12-02T00:00:00Z")
+
+    def test_states(self):
+        self.assertEqual(ak.classify(REPO, raw(1, ["agent:validate"], "pr"))["state"], "validate")
+        self.assertEqual(ak.classify(REPO, raw(2, ["agent:spec"]))["state"], "spec")
+        self.assertEqual(ak.classify(REPO, raw(3, ["agent:needs-plan"]))["state"], "spec")  # the kit-1.2 label
+        self.assertEqual(ak.classify(REPO, raw(4, ["agent:validate", "agent:wip"], "pr"))["state"], "wip")
+
+
+class PlanTest(unittest.TestCase):
+    def test_order_validate_fix_spec_work(self):
+        gh = FakeGitHub([raw(1, ["agent:ready"], body=CRITERIA), raw(2, ["agent:spec"]),
+                         raw(5, ["agent:fix"], "pr"), raw(6, ["agent:validate"], "pr")],
+                        prs={5: pr(5, "claude/issue-9-a"), 6: pr(6, "claude/issue-8-b")})
+        modes = [(m, n) for m, n, _, _ in ar.candidates(gh, OPTS)]
+        self.assertEqual(modes, [("validate", 6), ("fix", 5), ("spec", 2), ("work", 1)])
+        d = ar.decide(gh, OPTS)
+        self.assertEqual((d["mode"], d["number"], d["ref"], d["prompt"]), ("validate", "6", "claude/issue-8-b", "/validate 6"))
+
+    def test_the_validator_is_read_only_and_answers_in_a_schema(self):
+        gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)})
+        args = ar.decide(gh, OPTS)["claude_args"]
+        self.assertIn("--disallowedTools Edit,Write,MultiEdit,NotebookEdit", args)
+        schema = json.loads(args.split("--json-schema '", 1)[1].rstrip("'"))
+        self.assertEqual(schema["properties"]["verdict"]["enum"], ["pass", "fail"])
+
+    def test_forks_and_foreign_branches_are_never_run(self):
+        gh = FakeGitHub([raw(5, ["agent:fix"], "pr"), raw(6, ["agent:validate"], "pr")],
+                        prs={5: pr(5, head_repo="stranger/proj"), 6: pr(6, ref="feature/mine")})
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "none")
+
+    def test_no_contract_means_a_spec_first(self):
+        gh = FakeGitHub([raw(1, ["agent:now"], body="make it faster")])
+        d = ar.decide(gh, OPTS)
+        self.assertEqual((d["mode"], d["prompt"]), ("spec", "/spec 1"))
+        gh = FakeGitHub([raw(1, ["agent:now"], body="make it faster")], comments={1: [{"body": ak.SPEC_TAG + "\n…"}]})
+        self.assertEqual(ar.decide(gh, OPTS)["prompt"], "/next-task 1")
+
+    def test_review_budget_stops_new_work_only(self):
+        waiting = [raw(10 + i, ["agent:review"], "pr") for i in range(3)]
+        gh = FakeGitHub(waiting + [raw(1, ["agent:ready"], body=CRITERIA)])
+        d = ar.decide(gh, OPTS)
+        self.assertEqual(d["mode"], "none")
+        self.assertIn("review budget full: 3 PRs", d["reason"])
+        gh = FakeGitHub(waiting + [raw(1, ["agent:ready"], body=CRITERIA), raw(2, ["agent:spec"])])
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "spec")  # specs still get written
+        self.assertEqual(ar.decide(gh, dict(OPTS, review_budget=5))["mode"], "spec")
+
+    def test_one_item_in_progress_at_a_time(self):
+        busy = raw(7, ["agent:wip"])
+        gh = FakeGitHub([busy, raw(1, ["agent:ready"], body=CRITERIA)])
+        self.assertIn("busy: #7", ar.decide(gh, OPTS)["reason"])
+        busy["updated_at"] = "2026-01-01T00:00:00Z"  # stale: the runner resumes it instead
+        busy["body"] = CRITERIA
+        self.assertEqual(ar.decide(gh, OPTS)["number"], "1")
+
+    def test_items_that_failed_twice_wait_for_a_person(self):
+        fails = [{"body": ak.FAILED_TAG + "\n…", "created_at": t} for t in ("2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z")]
+        approved = [{"event": "labeled", "label": {"name": "agent:ready"}, "actor": HUMAN, "created_at": "2026-12-04T00:00:00Z"}]
+        gh = FakeGitHub([raw(1, ["agent:ready"], body=CRITERIA)], comments={1: list(fails)}, events={1: approved})
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "none")
+        approved.append({"event": "labeled", "label": {"name": "agent:ready"}, "actor": HUMAN, "created_at": "2026-12-07T00:00:00Z"})
+        gh = FakeGitHub([raw(1, ["agent:ready"], body=CRITERIA)], comments={1: list(fails)}, events={1: approved})
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "work")  # re-approving gives it another two tries
+
+    def test_an_explicit_number_is_honoured_only_when_eligible(self):
+        gh = FakeGitHub([raw(1, ["agent:now"], body=CRITERIA), raw(2, ["agent:ready"], body=CRITERIA), raw(3, [])])
+        self.assertEqual(ar.decide(gh, OPTS, 2)["number"], "2")
+        self.assertEqual(ar.decide(gh, OPTS, 3)["number"], "1")  # #3 isn't approved: fall back to the top
+        self.assertEqual(ar.decide(gh, OPTS, 2, "validate")["number"], "1")  # wrong mode for #2
+
+    def test_kit_options(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / ".claude").mkdir()
+            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps(
+                {"options": {"review_budget": 5, "max_turns": {"work": 200, "bogus": 1}}}))
+            o = ar.options(d)
+        self.assertEqual((o["review_budget"], o["max_wip"], o["max_turns"]["work"], o["max_turns"]["spec"]), (5, 1, 200, 40))
+        self.assertNotIn("bogus", o["max_turns"])
+
+
+class JudgeTest(unittest.TestCase):
+    PASS = {"verdict": "pass", "summary": "ok", "criteria": [{"id": "AC1", "status": "pass", "evidence": "test_x"}], "findings": []}
+
+    def test_the_harness_decides(self):
+        self.assertEqual(ar.judge(self.PASS, True), "pass")
+        self.assertEqual(ar.judge(self.PASS, False), "fail")  # verify failed: the verdict doesn't matter
+        self.assertEqual(ar.judge(dict(self.PASS, findings=[{"severity": "blocking", "problem": "x"}]), True), "fail")
+        self.assertEqual(ar.judge(dict(self.PASS, criteria=[{"id": "AC1", "status": "unverified", "evidence": ""}]), True), "fail")
+        self.assertEqual(ar.judge(None, True), "fail")
+
+
+class AfterTest(unittest.TestCase):
+    ENV = {"RUN_URL": "https://github.com/me/proj/actions/runs/1", "DEFAULT_BRANCH": "main", "STARTED_AT": "2026-12-09T00:00:00Z"}
+
+    def env(self, **kw):
+        return dict(self.ENV, **kw)
+
+    def test_validation_pass_goes_to_the_person(self):
+        gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)})
+        did = ar.after(gh, self.env(MODE="validate", NUMBER="6", AGENT_OUTCOME="success", VERIFY_EXIT="0",
+                                    STRUCTURED=json.dumps(JudgeTest.PASS)))
+        self.assertEqual(did, ["passed: ready for review"])
+        self.assertIn(("ready", 6), gh.log)
+        self.assertEqual(gh.labels(6), {"agent:review"})
+        self.assertTrue(gh.comments(6)[0]["body"].startswith(ak.VALIDATE_TAG + " pass"))
+        self.assertIn(("dispatch", "", "auto"), gh.log)
+
+    def test_validation_fail_goes_back_once_then_to_the_person(self):
+        gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)})
+        fail = dict(JudgeTest.PASS, verdict="fail", findings=[{"severity": "blocking", "where": "a.py:3", "problem": "no test", "fix": "add one"}])
+        e = self.env(MODE="validate", NUMBER="6", AGENT_OUTCOME="success", VERIFY_EXIT="0", STRUCTURED=json.dumps(fail))
+        self.assertEqual(ar.after(gh, e), ["failed: sent back for a fix"])
+        self.assertEqual(gh.labels(6), {"agent:fix"})
+        self.assertIn(("dispatch", "6", "fix"), gh.log)
+        self.assertIn("**blocking** `a.py:3`: no test Fix: add one", gh.comments(6)[0]["body"])
+        gh.label(6, add=["agent:validate"], remove=["agent:fix"])  # the fix run hands back to validation
+        self.assertEqual(ar.after(gh, e), ["failed again: escalated"])
+        self.assertEqual(gh.labels(6), {"agent:blocked"})
+
+    def test_a_failing_verify_overrides_a_passing_verdict(self):
+        gh = FakeGitHub([raw(6, ["agent:validate"], "pr")], prs={6: pr(6)})
+        ar.after(gh, self.env(MODE="validate", NUMBER="6", AGENT_OUTCOME="success", VERIFY_EXIT="1", STRUCTURED=json.dumps(JudgeTest.PASS)))
+        self.assertNotIn(("ready", 6), gh.log)
+        self.assertIn("**scripts/verify:** FAILED", gh.comments(6)[0]["body"])
+
+    def test_work_that_opened_a_pr_goes_to_validation(self):
+        gh = FakeGitHub([raw(3, ["agent:review"])], prs={9: pr(9, "claude/issue-3-x", labels=["agent:validate"])})
+        self.assertEqual(ar.after(gh, self.env(MODE="work", NUMBER="3", AGENT_OUTCOME="success")), ["PR #9 to validation"])
+        self.assertIn(("dispatch", "9", "validate"), gh.log)
+
+    def test_work_without_a_hand_off_is_released_then_escalated(self):
+        gh = FakeGitHub([raw(3, ["agent:wip"])])
+        e = self.env(MODE="work", NUMBER="3", AGENT_OUTCOME="failure")
+        self.assertEqual(ar.after(gh, e), ["released for a retry"])
+        self.assertEqual(gh.labels(3), {"agent:ready"})
+        self.assertNotIn("dispatch", [x[0] for x in gh.log])  # after a failure, wait for the schedule
+        self.assertEqual(ar.after(gh, e), ["escalated"])
+        self.assertEqual(gh.labels(3), {"agent:blocked"})
+
+    def test_the_usage_limit_pauses_without_counting(self):
+        gh = FakeGitHub([raw(3, ["agent:wip"])])
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            f.write('{"result": "Claude usage limit reached. Your limit resets at 5pm"}')
+        try:
+            e = self.env(MODE="work", NUMBER="3", AGENT_OUTCOME="failure", EXECUTION_FILE=f.name)
+            for _ in range(3):
+                self.assertEqual(ar.after(gh, e), ["paused (usage limit)"])
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(gh.labels(3), {"agent:ready"})
+
+    def test_a_question_or_a_spec_hands_back_to_the_person(self):
+        gh = FakeGitHub([raw(3, ["agent:blocked"])])
+        self.assertEqual(ar.after(gh, self.env(MODE="work", NUMBER="3", AGENT_OUTCOME="success")), ["handed back to a person"])
+        gh = FakeGitHub([raw(4, ["agent:proposed"])])
+        gh._comments[4] = [{"body": ak.SPEC_TAG + "\n…", "created_at": "2026-12-09T01:00:00Z"}]
+        self.assertEqual(ar.after(gh, self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="success")), ["spec posted"])
+
+    def test_an_old_spec_doesnt_count(self):
+        gh = FakeGitHub([raw(4, ["agent:spec"])])
+        gh._comments[4] = [{"body": ak.SPEC_TAG + "\n…", "created_at": "2026-12-01T00:00:00Z"}]
+        self.assertEqual(ar.after(gh, self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="failure")), ["released for a retry"])
+        self.assertIn("agent:spec", gh.labels(4))
+
+
+class WorkflowTest(unittest.TestCase):
+    TEXT = (ROOT / "kit" / "managed" / ".github" / "workflows" / "agent-run.yml").read_text()
+
+    def test_guards_in_the_workflow(self):
+        t = self.TEXT
+        self.assertIn("vars.AGENT_RUNNER == 'on'", t)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", t)  # no forks
+        self.assertIn("group: agent-run", t)
+        self.assertIn("timeout-minutes: 75", t)  # the agent step
+        self.assertIn("persist-credentials: false", t)
+        self.assertIn('"$RUNNER_TEMP/agent-kit/agent-run" plan', t)  # decisions from the default branch's copy
+        self.assertIn('"$RUNNER_TEMP/agent-kit/agent-run" after', t)
+        # the Claude login reaches only the agent step; no event text is ever interpolated into a script
+        self.assertEqual(t.count("secrets.CLAUDE_CODE_OAUTH_TOKEN }}"), 1)
+        for bad in ("github.event.issue.title", "github.event.issue.body", "github.event.comment", "github.event.pull_request.title"):
+            self.assertNotIn(bad, t)
+
+
+if __name__ == "__main__":
+    unittest.main()

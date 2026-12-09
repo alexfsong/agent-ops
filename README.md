@@ -7,6 +7,9 @@ nothing heavy runs on the Mac.
 - **A queue I control from my phone.** Work is GitHub issues. An issue becomes agent work when it gets
   the `agent:ready` label (or `agent:now`). Agents only pick up what I've approved, and they end every
   session with a PR or a specific question.
+- **Spec first, independently checked.** An agent writes a spec, and I approve it from the GitHub app. The queue
+  runner (GitHub Actions) builds it and opens a draft PR. A separate, read-only agent then validates the PR against
+  the spec, and only a PR that passes reaches me. See [docs/WORKFLOW.md](docs/WORKFLOW.md).
 - **Cloud agents I can watch and talk to.** Every agent is a Claude Code cloud session. I watch it live and
   answer it in the Claude app (Code tab), on claude.ai/code or in the desktop app.
 - **One session to run them all.** `/fleet` in a session on this repo shows what every agent is doing and
@@ -64,7 +67,8 @@ detection, retry/park labels, priorities): [docs/agents/ROADMAP.md](docs/agents/
 | You want to… | Do this |
 |---|---|
 | See what needs you | the Agents pane (`/fleet cockpit`), ntfy pushes, `/fleet`, `ao cockpit` (or `--watch 60`), `ao links` |
-| Give agents work | `ao new <project> "title" --ready`, or label an issue `agent:ready` (`agent:now` = start now) |
+| Give agents work | Label an issue `agent:spec` (or `ao new <project> "title" --spec`), read the spec, then label it `agent:ready` (`agent:now` = next) |
+| Steer an agent | Open a cloud session on the repo and run `/next-task <n>` |
 | Start several agents | `/fleet run 3`, or `ao fleet --run` on the Mac (limits: `fleet` in `projects.json`) |
 | Answer a blocked agent | Type in its card in the Agents pane (or `@N …` in that chat). Or tap the push to open its session and reply there, or `/fleet answer <project>#N …` |
 | Ask for changes on a PR | Review on GitHub, then label the PR `agent:fix` (or reply in its session) |

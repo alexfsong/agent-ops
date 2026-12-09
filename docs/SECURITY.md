@@ -16,7 +16,10 @@ Here is what stops each of those, and what doesn't.
 | "Done" without proof | the stop gate runs verify when code changed, and needs a PR or a question before it lets go | `stop_gate.py` |
 | Secrets in the `agent-events` workflow (ntfy topic, routine token) | `pull_request_target` runs the workflow as it is on the default branch, never a PR's copy. It checks out only the default branch's `scripts/agent`, no event text reaches a shell, and fork PRs never start an agent | `agent-events.yml`, `agent-events` |
 | Agents starting agents | `/fleet` starts sessions only when you ask in that conversation, and never approves work: `ao dispatch`/`new`/`secrets`/`fleet --run` are blocked for agents in agent-ops. A message relayed to an agent can answer or steer it, not widen what it may do | `.claude/skills/fleet`, `.claude/guard-patterns` |
-| Unattended runs on your Mac | none: unattended work runs only in cloud sessions, sandboxed and limited to `claude/*` pushes | `ao launch` is interactive |
+| Unattended runs on your Mac | none: unattended work runs on GitHub's runners, limited to `claude/*` pushes | `ao launch` is interactive |
+| The queue runner | Only labels from people with write access, the schedule and its own dispatches start it, and forks are ignored. Prompts are built from issue numbers only, never from issue text. The Claude login reaches only the agent step. Plan and hand-off run the default branch's copy of `scripts/agent`. Each agent step has a timeout and `--max-turns` | `agent-run.yml`, `agent-run` |
+| Prompt injection through issues and comments | `gh-agent show` and `pr-feedback` mark text from people who aren't collaborators, and the skills treat it as data. Nothing is built before a person approves a spec or writes the acceptance criteria | `gh-agent`, `/spec`, `/next-task` |
+| An agent grading its own work | A separate, read-only validator run checks each PR against its spec. A PR reaches you only if that check passes and `scripts/verify`, run by the workflow itself, passes too. The validator runs under the default branch's hooks and settings | `agent-run judge`, `/validate` |
 
 Hooks are a safety net, not a sandbox. A determined process can find ways around pattern matching. Real
 containment comes from branch protection, scoped tokens and the cloud sandbox. Turn on branch
@@ -28,6 +31,7 @@ protection for each project's default branch: require a PR and the `agent-verify
 |---|---|---|
 | Your `gh` login | your account | gh's keychain entry (Mac) |
 | `AGENT_NTFY_URL` (your ntfy topic) | anyone who knows it can read and post to it | `~/.claude/settings.json` env, plus each repo's Actions secrets (`ao secrets`) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | your Claude subscription (`claude setup-token`); anyone with it can use your plan | each repo's Actions secrets (`ao secrets <project> --claude`); passed only to the agent step |
 | `AGENT_ROUTINE_TOKEN` + `AGENT_ROUTINE_FIRE_URL` | can only start that one routine | that repo's Actions secrets (`ao secrets <project> --routine`); regenerate at claude.ai/code/routines |
 
 `ao` hands tokens to `gh secret set` on stdin, so they never appear on a

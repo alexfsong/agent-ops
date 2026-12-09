@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""agent-run: the queue runner's decisions, in plain code. No model decides any of this.
+.github/workflows/agent-run.yml calls it before and after its one agent step (docs: agent-ops' docs/WORKFLOW.md).
+
+  agent-run plan     pick what this run does. Writes mode, number, ref, prompt and claude_args to $GITHUB_OUTPUT.
+  agent-run after    act on how the agent step ended: chain the next step, release or escalate the item, push.
+
+What it picks, most important first:
+  1. validate a draft PR (agent:validate)   2. fix a PR (agent:fix)   3. write a spec (agent:spec)
+  4. build the top queue item (agent:now, then agent:ready). An item without a spec or acceptance criteria gets a
+     spec instead.
+It starts new work (4) only while fewer PRs than the review budget wait for you, nothing else in the repo is
+agent:wip, and the item hasn't failed MAX_ATTEMPTS times since you last approved it.
+Kit options (projects.json -> .claude/agent-kit.json): review_budget, max_wip, max_turns ({"work": 120, ...}).
+Managed by agent-ops (`ao sync` overwrites it). Python 3.9+, standard library only.
+"""
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import agentkit as ak  # noqa: E402
+
+REVIEW_BUDGET = 3   # PRs waiting for a person before the runner stops starting new work
+MAX_WIP = 1         # items being worked on at once in this repo (a steering session counts)
+MAX_ATTEMPTS = 2    # failed runs on an item since a person last approved it, before it needs them
+MAX_VALIDATIONS = 2  # failed validations on a PR since a person last asked for a fix, before it needs them
+MAX_TURNS = {"spec": 40, "work": 150, "fix": 100, "validate": 60}
+PAUSED_TAG = "<!-- agent-run:paused -->"  # usage limit reached: not counted as a failure
+WORKFLOW = "agent-run.yml"
+LIMIT_RE = re.compile(r"usage limit|limit reached|rate.?limit|out of (?:extra )?usage|resets? (?:at|in)", re.I)
+VERDICT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["pass", "fail"]},
+        "summary": {"type": "string"},
+        "criteria": {"type": "array", "items": {"type": "object", "properties": {
+            "id": {"type": "string"}, "criterion": {"type": "string"},
+            "status": {"type": "string", "enum": ["pass", "fail", "unverified"]},
+            "evidence": {"type": "string"}}, "required": ["id", "status", "evidence"]}},
+        "findings": {"type": "array", "items": {"type": "object", "properties": {
+            "severity": {"type": "string", "enum": ["blocking", "minor"]},
+            "where": {"type": "string"}, "problem": {"type": "string"}, "fix": {"type": "string"}},
+            "required": ["severity", "problem"]}},
+    },
+    "required": ["verdict", "summary", "criteria", "findings"],
+}
+READ_ONLY = "Edit,Write,MultiEdit,NotebookEdit"
+
+
+# --------------------------------------------------------------------------- GitHub (replaced in tests)
+class GitHub:
+    def __init__(self, repo: str):
+        self.repo = repo
+        self._cache: dict = {}
+
+    def _get(self, key, fn):
+        if key not in self._cache:
+            self._cache[key] = fn()
+        return self._cache[key]
+
+    def items(self) -> list[dict]:
+        return self._get("items", lambda: ak.fetch_items(self.repo))
+
+    def comments(self, n: int) -> list[dict]:
+        return self._get(("c", n), lambda: ak.api_list(f"repos/{self.repo}/issues/{n}/comments"))
+
+    def events(self, n: int) -> list[dict]:
+        return self._get(("e", n), lambda: ak.api_list(f"repos/{self.repo}/issues/{n}/events"))
+
+    def pr(self, n: int) -> dict:
+        return self._get(("pr", n), lambda: ak.api("GET", f"repos/{self.repo}/pulls/{n}"))
+
+    def issue(self, n: int) -> dict:
+        return ak.api("GET", f"repos/{self.repo}/issues/{n}")
+
+    def open_prs(self) -> list[dict]:
+        return ak.api_list(f"repos/{self.repo}/pulls", {"state": "open"})
+
+    def comment(self, n: int, body: str) -> None:
+        ak.comment(self.repo, n, body)
+
+    def label(self, n: int, add=(), remove=()) -> None:
+        ak.add_labels(self.repo, n, list(add))
+        ak.remove_labels(self.repo, n, list(remove))
+
+    def ready_for_review(self, n: int) -> None:
+        """Take a PR out of draft. REST can't; GraphQL can (it works on GitHub's runners)."""
+        node = self.pr(n)["node_id"]
+        ak.api("POST", "graphql", {"query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id})"
+                                            " { pullRequest { isDraft } } }", "variables": {"id": node}})
+
+    def dispatch(self, ref: str, number, mode: str) -> None:
+        ak.api("POST", f"repos/{self.repo}/actions/workflows/{WORKFLOW}/dispatches",
+               {"ref": ref, "inputs": {"number": str(number or ""), "mode": mode}})
+
+
+# --------------------------------------------------------------------------- plan
+def options(root) -> dict:
+    o = ak.kit_options(root)
+    turns = dict(MAX_TURNS)
+    if isinstance(o.get("max_turns"), dict):
+        turns.update({k: int(v) for k, v in o["max_turns"].items() if k in turns})
+    return {"review_budget": int(o.get("review_budget", REVIEW_BUDGET)), "max_wip": int(o.get("max_wip", MAX_WIP)),
+            "max_turns": turns}
+
+
+def _same_repo_agent_pr(gh: GitHub, n: int) -> dict | None:
+    pr = gh.pr(n)
+    head = pr.get("head") or {}
+    if (head.get("repo") or {}).get("full_name") != gh.repo or not str(head.get("ref", "")).startswith("claude/"):
+        return None  # forks and branches agents didn't make are never run
+    return pr
+
+
+def attempts(gh: GitHub, n: int, approve_labels, tag: str) -> int:
+    """Runs that ended with `tag` since a person last added one of `approve_labels`."""
+    since = ak.last_human_label_at(gh.events(n), approve_labels)
+    return ak.count_tagged(gh.comments(n), tag, since)
+
+
+def candidates(gh: GitHub, opts: dict):
+    """Everything the runner could do now, most important first, as (mode, number, ref, why)."""
+    items = gh.items()
+    by = lambda state, kind: sorted((i for i in items if i["state"] == state and i["kind"] == kind), key=ak.sort_key)
+    for i in by("validate", "pr"):
+        pr = _same_repo_agent_pr(gh, i["number"])
+        if pr and attempts(gh, i["number"], ("agent:fix",), ak.VALIDATE_TAG + " fail") < MAX_VALIDATIONS:
+            yield "validate", i["number"], pr["head"]["ref"], "a draft PR waits for validation"
+    for i in by("fix", "pr"):
+        pr = _same_repo_agent_pr(gh, i["number"])
+        if pr:
+            yield "fix", i["number"], pr["head"]["ref"], "a PR has changes requested"
+    for i in by("spec", "issue"):
+        if attempts(gh, i["number"], ak.SPEC_LABELS, ak.FAILED_TAG) < MAX_ATTEMPTS:
+            yield "spec", i["number"], "", "an issue waits for a spec"
+    waiting = [i for i in items if i["state"] == "review" and i["kind"] == "pr"]
+    if len(waiting) >= opts["review_budget"]:
+        yield "none", None, "", f"review budget full: {len(waiting)} PRs wait for you (budget {opts['review_budget']})"
+        return
+    busy = [i for i in items if i["state"] == "wip" and not i.get("stale")]
+    if len(busy) >= opts["max_wip"]:
+        yield "none", None, "", "busy: " + ", ".join(f"#{i['number']}" for i in busy) + " in progress"
+        return
+    for i in ak.build_queue(items):
+        if i["kind"] != "issue":
+            continue
+        if attempts(gh, i["number"], ("agent:ready", "agent:now"), ak.FAILED_TAG) >= MAX_ATTEMPTS:
+            continue  # it has already been escalated to its person
+        if not ak.is_specified(i.get("body", ""), gh.comments(i["number"])):
+            yield "spec", i["number"], "", "approved, but it has no spec or acceptance criteria yet"
+        else:
+            yield "work", i["number"], "", f"top of the queue ({i['state']})"
+
+
+def decide(gh: GitHub, opts: dict, explicit_number: int | None = None, explicit_mode: str = "auto") -> dict:
+    found = None
+    for mode, number, ref, why in candidates(gh, opts):
+        if found is None:
+            found = (mode, number, ref, why)
+        if explicit_number is None or mode == "none":
+            break
+        if number == explicit_number and explicit_mode in ("auto", mode):
+            found = (mode, number, ref, why + " (asked for)")
+            break
+    mode, number, ref, why = found or ("none", None, "", "nothing to do")
+    out = {"mode": mode, "number": "" if number is None else str(number), "ref": ref, "reason": why}
+    if mode != "none":
+        skill = {"spec": "spec", "work": "next-task", "fix": "next-task", "validate": "validate"}[mode]
+        out["prompt"] = f"/{skill} {number}"
+        args = [f"--max-turns {opts['max_turns'][mode]}"]
+        if mode == "validate":
+            args += [f"--disallowedTools {READ_ONLY}", "--json-schema '" + json.dumps(VERDICT_SCHEMA, separators=(",", ":")) + "'"]
+        out["claude_args"] = " ".join(args)
+    return out
+
+
+# --------------------------------------------------------------------------- after
+def hit_usage_limit(execution_file: str) -> bool:
+    try:
+        text = Path(execution_file).read_text(errors="replace")[-20000:] if execution_file else ""
+    except OSError:
+        return False
+    return bool(LIMIT_RE.search(text))
+
+
+def labels_of(raw: dict) -> set:
+    return {lb["name"] for lb in raw.get("labels", [])}
+
+
+def pr_for_issue(gh: GitHub, n: int) -> dict | None:
+    for pr in gh.open_prs():
+        if str(pr["head"]["ref"]).startswith(f"claude/issue-{n}-") or re.search(rf"(?i)\b(?:closes|fixes|resolves) #{n}\b", pr.get("body") or ""):
+            return pr
+    return None
+
+
+def verdict_comment(v: dict, verify_ok: bool, final: str, run_url: str) -> str:
+    icon = {"pass": "✅", "fail": "❌", "unverified": "❔"}
+    lines = [f"{ak.VALIDATE_TAG} {final}", f"### {'✅ Validation passed' if final == 'pass' else '❌ Validation failed'}", "",
+             v.get("summary", "").strip(), "", f"**scripts/verify:** {'passed' if verify_ok else 'FAILED'}", ""]
+    if v.get("criteria"):
+        lines += ["| | Criterion | Evidence |", "|---|---|---|"]
+        for c in v["criteria"]:
+            what = (c.get("id", "") + " " + c.get("criterion", "")).strip().replace("|", "\\|")
+            ev = " ".join(str(c.get("evidence", "")).split()).replace("|", "\\|")[:400]
+            lines.append(f"| {icon.get(c.get('status'), '?')} | {what} | {ev} |")
+        lines.append("")
+    findings = sorted(v.get("findings") or [], key=lambda f: f.get("severity") != "blocking")
+    if findings:
+        lines.append("**Findings**")
+        for f in findings:
+            where = f" `{f['where']}`" if f.get("where") else ""
+            fix = f" Fix: {f['fix']}" if f.get("fix") else ""
+            lines.append(f"- **{f.get('severity', 'minor')}**{where}: {f.get('problem', '')}{fix}")
+        lines.append("")
+    lines.append(f"_Independent validator · [run]({run_url})_" if run_url else "_Independent validator_")
+    return "\n".join(lines)
+
+
+def judge(v: dict | None, verify_ok: bool) -> str:
+    """The harness decides, not the model: pass needs the validator's pass, a passing verify, and no blocking finding."""
+    if not v or v.get("verdict") != "pass" or not verify_ok:
+        return "fail"
+    if any(f.get("severity") == "blocking" for f in v.get("findings") or []):
+        return "fail"
+    if any(c.get("status") != "pass" for c in v.get("criteria") or []):
+        return "fail"
+    return "pass"
+
+
+def push(title: str, message: str, url: str, priority: str = "default", tags: str = "robot") -> None:
+    ntfy = os.environ.get("AGENT_NTFY_URL", "")
+    if not ntfy:
+        return
+    loader = importlib.machinery.SourceFileLoader("agent_events", str(HERE / "agent-events"))
+    ev = importlib.util.module_from_spec(importlib.util.spec_from_loader("agent_events", loader))
+    loader.exec_module(ev)
+    try:
+        ev.send(ev.ntfy_request({"title": title, "message": message, "url": url, "priority": priority, "tags": tags},
+                                ntfy, os.environ.get("AGENT_NTFY_TOKEN", "")), dry=False)
+    except Exception as e:  # a push is best effort; the labels already say it all
+        print(f"agent-run: push failed: {e}", file=sys.stderr)
+
+
+def escalate(gh: GitHub, n: int, url: str, why: str, remove=()) -> None:
+    gh.label(n, add=["agent:blocked"], remove=["agent:wip", "agent:now", "agent:ready", "agent:fix", "agent:validate", *remove])
+    gh.comment(n, f"{ak.BLOCK_HEADER}\n\n{why}\n\n_To send it back: comment what to change, remove `agent:blocked`, and add "
+                  f"`agent:ready` (an issue) or `agent:fix` (a PR)._")
+    push(f"⛔ needs you: #{n}", why, url, "high", "no_entry")
+
+
+def after(gh: GitHub, env: dict) -> list[str]:
+    """Act on how the agent step ended. Returns what it did, for the log."""
+    mode, n = env.get("MODE", ""), int(env.get("NUMBER") or 0)
+    outcome, run_url, ref = env.get("AGENT_OUTCOME", ""), env.get("RUN_URL", ""), env.get("DEFAULT_BRANCH", "main")
+    started = env.get("STARTED_AT", "")
+    did: list[str] = []
+    if mode in ("", "none") or not n:
+        return did
+    raw = gh.issue(n)
+    url, now_labels = raw.get("html_url", ""), labels_of(raw)
+    limited = hit_usage_limit(env.get("EXECUTION_FILE", ""))
+    run_link = f" ([run]({run_url}))" if run_url else ""
+
+    def failed(approve_labels, restore, what):
+        gh.label(n, add=restore, remove=["agent:wip"])
+        if limited:
+            gh.comment(n, f"{PAUSED_TAG}\n🤖 Paused: the Claude plan's usage limit was reached. It's tried again later.{run_link}")
+            did.append("paused (usage limit)")
+            return
+        gh.comment(n, f"{ak.FAILED_TAG}\n🤖 The {mode} run ended without a hand-off ({outcome or 'unknown'}).{run_link}")
+        if attempts(gh, n, approve_labels, ak.FAILED_TAG) >= MAX_ATTEMPTS:
+            escalate(gh, n, url, f"The runner tried {what} {MAX_ATTEMPTS} times without a result. The run logs say why{run_link}.")
+            did.append("escalated")
+        else:
+            did.append("released for a retry")
+
+    if mode == "spec":
+        spec = ak.latest_spec(gh.comments(n))
+        if spec and (spec.get("created_at") or "") >= started:
+            did.append("spec posted")
+            gh.dispatch(ref, "", "auto")
+        elif "agent:blocked" in now_labels:
+            did.append("asked a question")
+            gh.dispatch(ref, "", "auto")
+        else:
+            failed(ak.SPEC_LABELS, ["agent:spec"], "to write a spec")
+        return did
+
+    if mode in ("work", "fix"):
+        if "agent:blocked" in now_labels or "agent:proposed" in now_labels:
+            did.append("handed back to a person")
+            gh.dispatch(ref, "", "auto")
+            return did
+        if mode == "fix":  # n is the PR itself
+            pr, pr_labels = gh.pr(n), now_labels
+        else:
+            pr = pr_for_issue(gh, n)
+            pr_labels = labels_of(pr) if pr else set()
+        if pr and ("agent:validate" in pr_labels or "agent:review" in pr_labels):
+            did.append(f"PR #{pr['number']} to validation")
+            gh.dispatch(ref, pr["number"], "validate")
+            return did
+        if mode == "work":
+            failed(("agent:ready", "agent:now"), ["agent:ready"], "this item")
+        else:
+            failed(("agent:fix",), ["agent:fix"], "this fix")
+        return did
+
+    if mode == "validate":
+        verify_ok = env.get("VERIFY_EXIT", "1") == "0"
+        try:
+            v = json.loads(env.get("STRUCTURED") or "null")
+        except ValueError:
+            v = None
+        if outcome != "success" or not isinstance(v, dict):
+            failed(("agent:fix",), [], "to validate this PR")
+            return did
+        final = judge(v, verify_ok)
+        gh.comment(n, verdict_comment(v, verify_ok, final, run_url))
+        if final == "pass":
+            gh.ready_for_review(n)
+            gh.label(n, add=["agent:review"], remove=["agent:validate", "agent:wip"])
+            push(f"👀 ready for review: #{n}", f"{raw.get('title', '')}\nValidated against its spec.", url, "default", "eyes")
+            did.append("passed: ready for review")
+            gh.dispatch(ref, "", "auto")
+        elif attempts(gh, n, ("agent:fix",), ak.VALIDATE_TAG + " fail") >= MAX_VALIDATIONS:
+            escalate(gh, n, url, f"The PR failed validation {MAX_VALIDATIONS} times. The latest verdict is above.")
+            did.append("failed again: escalated")
+        else:
+            gh.label(n, add=["agent:fix"], remove=["agent:validate", "agent:wip"])
+            did.append("failed: sent back for a fix")
+            gh.dispatch(ref, n, "fix")
+        return did
+    return did
+
+
+# --------------------------------------------------------------------------- main
+def write_outputs(out: dict) -> None:
+    path = os.environ.get("GITHUB_OUTPUT")
+    lines = []
+    for k, v in out.items():
+        v = str(v)
+        lines.append(f"{k}<<__EOF__\n{v}\n__EOF__" if "\n" in v else f"{k}={v}")
+    if path:
+        with open(path, "a") as fh:
+            fh.write("\n".join(lines) + "\n")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as fh:
+            fh.write(f"**agent-run:** {out.get('mode')} {('#' + out['number']) if out.get('number') else ''} · {out.get('reason', '')}\n")
+
+
+def main(argv: list[str]) -> int:
+    if not argv or argv[0] not in ("plan", "after"):
+        print(__doc__)
+        return 2
+    repo = ak.repo_slug()
+    gh = GitHub(repo)
+    if argv[0] == "plan":
+        if os.environ.get("HAS_CLAUDE_TOKEN") != "true":
+            out = {"mode": "none", "number": "", "ref": "", "reason": "no CLAUDE_CODE_OAUTH_TOKEN secret: run `ao secrets <project> --claude`"}
+        else:
+            n = os.environ.get("INPUT_NUMBER", "").strip().lstrip("#")
+            out = decide(gh, options(ak.repo_root() or "."), int(n) if n.isdigit() else None,
+                         os.environ.get("INPUT_MODE") or "auto")
+        out["started_at"] = ak.now_utc().isoformat(timespec="seconds").replace("+00:00", "Z")
+        write_outputs(out)
+        print(f"agent-run: {out['mode']} {out.get('number', '')} · {out['reason']}")
+        return 0
+    did = after(gh, dict(os.environ))
+    print("agent-run: " + ("; ".join(did) if did else "nothing to hand off"))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except ak.GitHubError as e:
+        sys.exit(f"agent-run: {e}")

@@ -2,6 +2,26 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-09 · **Queue work runs on GitHub Actions; steering happens in Claude cloud sessions; routines are dropped.**
+  Industry practice is: an issue goes to an agent, the agent opens a draft PR, and a person reviews it. Each
+  practice below replaces a piece of the old setup:
+  - A step timeout kills a hung run, and the runner retries it. Before, a hung cloud session sat until someone
+    noticed.
+  - Concurrency and the schedule are part of the workflow file. Before, each project needed a routine created by
+    hand on the web.
+  - Progress and the result live on the issue and the PR.
+  - The kit installs all of it with `ao sync`.
+
+  Spec-driven, as in Spec Kit and Kiro: an issue is built only from an approved spec or the form's acceptance
+  criteria. The validator is a separate, read-only agent run, because agents overrate their own work (Anthropic's
+  planner/generator/evaluator harness). What runs next, when a PR goes to the person, and when an item needs them
+  are decided by `agent-run` in plain code, so they are testable. Costs:
+  - You can't steer a queue run live; open a cloud session on the item for that.
+  - A private repo uses Actions minutes.
+  - The Pro login lives in each repo's secrets.
+
+  Alternatives: routines (by hand per project, no timeout, no label filter on issues); GitHub Agent HQ or
+  Linear's agent (a separate paid plan, and the kit's hooks may not apply).
 - 2026-12-09 · **GitHub is the board, ntfy the alarm; the Grafana stack, the runner and the snapshot dashboard are
   retired.** Goal: many agents around the clock, watched and steered from the phone. The phone app doesn't draw mod
   panes, there's no public API for the session list, and an 8 GB Mac shouldn't host anything. GitHub is reachable
