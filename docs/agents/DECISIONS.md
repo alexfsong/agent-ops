@@ -2,6 +2,13 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-11 · **Worker routines and the routine dispatch are retired (kit 1.3.2).** `agent:now` / `agent:fix` start
+  the Actions runner only; keeping a second way to start an agent invites double runs on one item. Removed: the
+  dispatch in `agent-events`, `ao secrets --routine`, `routines/worker.md`, `worker_schedule`. The weekly review
+  routine stays until ROADMAP phase 4. Existing `AGENT_ROUTINE_FIRE_URL` / `AGENT_ROUTINE_TOKEN` secrets and the
+  claude.ai worker routines are now unused: delete them by hand. Projects on an older kit keep their old dispatch
+  until `ao sync`.
+
 - 2026-12-09 · **In agent-ops, queue agents may edit the kit's source (`kit/`, `stacks/`); the owner's PR
   review is the check.** Nearly all agent-ops work is kit work, and the guard blocked it all, so the queue was
   useless here. The repo's own live copies (`scripts/agent/`, `.github/workflows/`, `.claude/…`) stay guarded,
