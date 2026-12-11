@@ -17,9 +17,9 @@ nothing heavy runs on the Mac.
 - **A live cockpit on the desktop.** `/fleet cockpit` in a session on agent-ops opens the *Agents* pane beside it
   in the desktop app (the phone app doesn't draw mod panes). It lists every session grouped by what it needs from
   you, updates itself every 20 seconds, and has a reply box and an Open link on each card.
-- **Pushes, and one-tap starts.** Each repo's GitHub Actions push to my phone (ntfy) when an agent starts,
-  asks a question, opens a PR or breaks CI. Labeling an issue `agent:now` in the GitHub app starts an agent
-  on it.
+- **Pushes, and starts from the phone.** Each repo's GitHub Actions push to my phone (ntfy) when an agent starts,
+  asks a question, opens a PR or breaks CI. Labeling an issue `agent:now` in the GitHub app starts the Actions
+  runner on it (`docs/WORKFLOW.md`).
 - **Guardrails that are enforced, not requested.** Hooks in every repo block pushes to the default branch,
   force pushes, secrets, deploys and edits to the guardrails themselves. A stop gate makes agents verify
   their work and hand off before they finish.
@@ -29,7 +29,7 @@ flowchart LR
   me([me: Claude app / GitHub app / Mac]) -- "label agent:ready / agent:now, or /fleet run" --> gh[(GitHub issues + PRs)]
   gh -- "/next-task picks the item" --> agents
   subgraph agents [Claude Code cloud sessions]
-    routine[scheduled routines] ~~~ fleet[started by /fleet or ao fleet] ~~~ tap[one tap: agent:now]
+    runner[Actions runner: agent:ready / agent:now] ~~~ fleet[started by /fleet or ao fleet]
   end
   agents -- "branch claude/issue-N, PR, or a blocking question" --> gh
   gh -- "agent-events workflow" --> ntfy([ntfy push → phone])
@@ -55,7 +55,7 @@ flowchart LR
 2. Phone: install the **Claude** app, the **GitHub** app and **ntfy** (subscribe to the topic `setup.sh` printed).
 3. Merge each project's `claude/agent-kit-*` branch. The kit adds the hooks, skills, queue client, CI check,
    the agent-events workflow and the memory files.
-4. Optional: set up schedules and one-tap dispatch. `ao routines` prints the sheet (about 2 minutes per routine).
+4. Optional: set up the weekly review routine. `ao routines` prints the sheet (about 2 minutes).
 5. File work, then start it: `ao new dst-syndicate "Add a leaderboard task" --ready`, or label any issue
    `agent:ready` from the GitHub app. Then `ao fleet --run`, or `/fleet run` in a session on agent-ops.
 

@@ -10,7 +10,7 @@ Humans own this file; agents propose changes in PRs. `/groom` turns roadmap item
 - Adding a project takes one command (`ao bootstrap`) and stays in sync (`ao sync`).
 
 ## Done
-- [x] Kit 1.0–1.2: hooks, guard, queue protocol, skills, CI, memory files, `agent-events` pushes and one-tap dispatch
+- [x] Kit 1.0–1.2: hooks, guard, queue protocol, skills, CI, memory files, `agent-events` pushes
 - [x] Control plane: `ao` CLI, `/fleet`, routines, weekly report, the Agents pane (desktop only)
 - [x] Retired: Grafana/OTel stack, Docker runner, `ao loop`, the snapshot sessions dashboard (see DECISIONS)
 - [ ] Spec-driven agents on GitHub Actions, with an independent validator (the build plan below)
@@ -26,7 +26,7 @@ the PR template. *Done when:* one real agent-ops issue goes spec → approval �
 and we've confirmed what the workflow assumes (see "First run checks" in PROGRESS).
 
 **Phase 2: roll out.** `ao sync` to dst-syndicate, news-aggregator and montessori, one at a time, each with its
-token and `AGENT_RUNNER=on`. Retire the worker routines and the routine dispatch in `agent-events`.
+token and `AGENT_RUNNER=on`. The worker routines and the routine dispatch in `agent-events` are retired (kit 1.3.2).
 *Done when:* each project has had one item merged through the loop.
 
 **Phase 3: planning.** `/plan-week`, run weekly on Actions: for each project it reads the ROADMAP, the milestones

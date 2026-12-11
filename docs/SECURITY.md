@@ -14,7 +14,7 @@ Here is what stops each of those, and what doesn't.
 | Deploys, real networks, paid services | guard blocks generic deploy commands, plus each repo's `.claude/guard-patterns` (dst-syndicate: any `--network` other than hardhat/localhost, `hardhat vars`, every `terao:*` task) | `.claude/guard-patterns` |
 | Weakening the guardrails | in agent-ops, agents may edit the kit's source (`kit/`, `stacks/`) by PR. The validator blocks any loosening no criterion asks for, and the verdict comment lists each file that affects the guard. The guard blocks edits to `.claude/settings*.json`, hooks, guard patterns, `scripts/agent/`, `scripts/verify`, workflows; CI re-runs verify on every PR | `KIT_PATH_RE`, `is_guardrail` |
 | "Done" without proof | the stop gate runs verify when code changed, and needs a PR or a question before it lets go | `stop_gate.py` |
-| Secrets in the `agent-events` workflow (ntfy topic, routine token) | `pull_request_target` runs the workflow as it is on the default branch, never a PR's copy. It checks out only the default branch's `scripts/agent`, no event text reaches a shell, and fork PRs never start an agent | `agent-events.yml`, `agent-events` |
+| Secrets in the `agent-events` workflow (the ntfy topic) | `pull_request_target` runs the workflow as it is on the default branch, never a PR's copy. It checks out only the default branch's `scripts/agent`, no event text reaches a shell, and fork PRs never start an agent | `agent-events.yml`, `agent-events` |
 | Agents starting agents | `/fleet` starts sessions only when you ask in that conversation, and never approves work: `ao dispatch`/`new`/`secrets`/`fleet --run` are blocked for agents in agent-ops. A message relayed to an agent can answer or steer it, not widen what it may do | `.claude/skills/fleet`, `.claude/guard-patterns` |
 | Unattended runs on your Mac | none: unattended work runs on GitHub's runners, limited to `claude/*` pushes | `ao launch` is interactive |
 | The queue runner | Only labels from people with write access, the schedule and its own dispatches start it, and forks are ignored. Prompts are built from issue numbers only, never from issue text. The Claude login reaches only the agent step. Plan and hand-off run the default branch's copy of `scripts/agent`. Each agent step has a timeout and `--max-turns` | `agent-run.yml`, `agent-run` |
@@ -32,7 +32,6 @@ protection for each project's default branch: require a PR and the `agent-verify
 | Your `gh` login | your account | gh's keychain entry (Mac) |
 | `AGENT_NTFY_URL` (your ntfy topic) | anyone who knows it can read and post to it | `~/.claude/settings.json` env, plus each repo's Actions secrets (`ao secrets`) |
 | `CLAUDE_CODE_OAUTH_TOKEN` | your Claude subscription (`claude setup-token`); anyone with it can use your plan | each repo's Actions secrets (`ao secrets <project> --claude`); passed only to the agent step |
-| `AGENT_ROUTINE_TOKEN` + `AGENT_ROUTINE_FIRE_URL` | can only start that one routine | that repo's Actions secrets (`ao secrets <project> --routine`); regenerate at claude.ai/code/routines |
 
 `ao` hands tokens to `gh secret set` on stdin, so they never appear on a
 command line. Cloud environments: put tokens in **network secrets**, never in environment variables (those
@@ -43,7 +42,6 @@ are plain text).
 - **ntfy** (sent from GitHub's runners): issue and PR titles, an agent's question (up to 900 characters) and
   session links. On ntfy.sh, anyone who knows the topic name can read it. `setup.sh` generates a random 24-hex
   topic: keep it private, or self-host ntfy and set `AGENT_NTFY_TOKEN` too.
-- **Routine payloads**: the item number, title and URL, sent to your own routine's API trigger.
 - **The Agents pane** sends nothing new outside Claude: it reads your session list and sends your replies, both
   through the session tools. It shows other sessions' titles and summaries but never hands them to a model. It
   relays only what you type, in a reply box or as `@n …` in the chat, and never a message another session sent.

@@ -11,7 +11,7 @@
 - `ao secrets <p> --claude` stores the runner's Claude login and sets `AGENT_RUNNER=on`. `--runner-off` pauses the
   runner.
 - Retired 2026-12-09: Grafana/OTel, the Docker runner, `ao loop/telemetry/dashboard/board`, the snapshot dashboard.
-  Worker routines are next (phase 2).
+  Worker routines and the routine dispatch in `agent-events` retired (issue #4, kit 1.3.2; needs `ao sync`).
 
 ## First run checks (phase 1 "done when")
 The workflow assumes these; the first real run on agent-ops confirms each one:
@@ -50,7 +50,8 @@ First run (2026-12-09, spec for #4): the spec run worked. It took 7 turns, 37s a
 - You, on the Mac: `claude setup-token`, then `ao secrets agent-ops --claude`.
 - First real item: file an agent-ops issue, label it `agent:spec`, approve the spec, and watch it through. Go through
   the first run checks above and fix what's off.
-- Phase 2: roll out to the projects; retire the worker routines and the routine dispatch in `agent-events`.
+- After merging #4: `ao sync agent-ops`, then roll out kit 1.3.2 to the projects (phase 2). Delete the claude.ai worker
+  routines and any `AGENT_ROUTINE_*` secrets by hand.
 
 ## Gotchas
 - The Agents pane mod lives in the session's machine (`~/.claude/dev-mods/<session>/`), not in the repo's plugin

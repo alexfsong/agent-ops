@@ -84,7 +84,6 @@ flowchart LR
   s[cloud sessions] -- "gh-agent: labels + comments with a session link" --> gh[(GitHub)]
   gh -- "label / CI events" --> ev[agent-events workflow on GitHub's runners]
   ev -- push with Session / GitHub buttons --> ntfy([ntfy → phone])
-  ev -- "agent:now / agent:fix → API trigger" --> r[worker routine] --> s
   gh -- "ao cockpit --json: items + session links" --> fleet[/fleet session/]
   fleet -- "list / create / message sessions" --> s
   pane[Agents pane: agent-cockpit mod] -- "every 20 s: list_sessions · replies: send_message" --> s
@@ -100,9 +99,8 @@ flowchart LR
   failed `agent-verify` runs for `claude/*` branches. A job runs only for the labels that matter; skipped jobs
   cost no Actions minutes. It sends ntfy pushes with buttons to the session and the issue or PR. For blocked
   items, the push includes the question.
-- **One-tap dispatch:** the same workflow posts to the worker routine's `/fire` endpoint when an issue gets
-  `agent:now` (or a PR `agent:fix`). The payload carries the item number. The worker prompt treats it as data,
-  checks the item's labels, and runs `/next-task <n>`.
+- **Start from the phone:** labeling an issue `agent:now` (or a PR `agent:fix`) starts the Actions runner, not this
+  workflow (`docs/WORKFLOW.md`).
 - **`/fleet`** (agent-ops only) combines GitHub (`ao cockpit --json`, `ao fleet --json`) with the session tools
   of a cloud session (`list_sessions`, `create_session`, `send_message`…). It starts, watches and steers agents
   from one conversation, and approvals stay with you.
