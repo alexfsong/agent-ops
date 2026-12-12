@@ -12,8 +12,8 @@
   ao new NAME "title" [...]         file an issue (--ready/--now/--plan, --prio, --type, --size)
   ao dispatch NAME N [--now]        approve an issue for agents (agent:ready, or agent:now)
   ao launch NAME [N] [--cloud|--bg] start a Claude Code session on the next (or given) item
-  ao routines                       print the setup sheet for the scheduled routines
-  ao secrets [NAME...] [--routine]  Actions secrets for phone pushes and one-tap dispatch (--check lists them)
+  ao routines                       print the setup sheet for the weekly review routine
+  ao secrets [NAME...]              Actions secrets for phone pushes and the queue runner (--check lists them)
   ao report [--out F] [--issue]     weekly portfolio report (markdown, optionally as a GitHub issue)
 """
 from __future__ import annotations
@@ -627,26 +627,14 @@ def cmd_routines(a):
     cfg = load_config()
     env = cfg.get("cloud_environment", "Default")
     tz = cfg.get("timezone", "UTC")
-    worker = (AO_HOME / "routines" / "worker.md").read_text()
     review = (AO_HOME / "routines" / "weekly-review.md").read_text()
     print(f"# Routine setup sheet ({tz})\nCreate each at claude.ai/code/routines → New routine (or /schedule in Claude Code).\n")
-    for p in projects(cfg):
-        sched = p.get("worker_schedule")
-        if not sched:
-            continue
-        print(f"## worker · {p['name']}\n- Repository: {p['repo']} (only this one)\n- Environment: {p.get('environment') or env}"
-              f"\n- Schedule (cron, {tz}): `{sched}`")
-        print(f"- Optional one-tap dispatch: add an **API** trigger, then run `ao secrets {p['name']} --routine` on your Mac.\n"
-              "  The repo's agent-events workflow then fires this routine when you label an issue `agent:now` or a PR `agent:fix`.\n"
-              "  Don't add a GitHub *issue* trigger: it can't filter by label, so every label change (even the agent's own) would start a run.")
-        print("- Prompt:\n\n" + "\n".join("    " + ln for ln in worker.replace("{repo}", p["repo"]).replace("{name}", p["name"]).splitlines()) + "\n")
     repos = list(dict.fromkeys([cfg.get("control_repo", "")] + [p["repo"] for p in projects(cfg)]))
     print(f"## weekly review\n- Repositories: {', '.join(r for r in repos if r)}\n- Environment: {env}\n- Schedule (cron, {tz}): `{cfg.get('review_schedule', '23 16 * * 0')}`")
     print("- Prompt:\n\n" + "\n".join("    " + ln for ln in review.splitlines()))
 
 
-EVENT_SECRETS = ("AGENT_NTFY_URL", "AGENT_NTFY_TOKEN", "AGENT_ROUTINE_FIRE_URL", "AGENT_ROUTINE_TOKEN")
-FIRE_URL_RE = re.compile(r"^https://api\.anthropic\.com/v1/claude_code/routines/trig_[A-Za-z0-9]+/fire$")
+EVENT_SECRETS = ("AGENT_NTFY_URL", "AGENT_NTFY_TOKEN")
 
 
 def repo_secret_names(repo: str) -> set[str]:
@@ -681,7 +669,7 @@ def set_repo_variable(repo: str, name: str, value: str) -> None:
 def cmd_secrets(a):
     """Secrets for each project's workflows: AGENT_NTFY_URL (phone pushes) for every project; with --claude, the
     queue runner's Claude login (CLAUDE_CODE_OAUTH_TOKEN) plus the variable AGENT_RUNNER=on; with --runner-off,
-    the runner paused; or a worker routine's API trigger (--routine NAME)."""
+    the runner paused."""
     cfg = load_config()
     ps = projects(cfg, a.names or None)
     if a.check:
@@ -712,23 +700,6 @@ def cmd_secrets(a):
             ak.ensure_labels(p["repo"])
             set_repo_variable(p["repo"], "AGENT_RUNNER", "on")
             print(f"✓ {p['repo']}: queue runner on. Label an issue agent:spec, agent:ready or agent:now to start it.")
-        return
-    if a.routine:
-        if len(ps) != 1:
-            sys.exit("ao: --routine takes exactly one project")
-        import getpass
-        p = ps[0]
-        print(f"{p['name']}: open its worker routine (claude.ai/code/routines) → Edit → Trigger + → API.\n"
-              "Copy the URL, then generate a token (it's shown once).")
-        url = input("URL: ").strip()
-        if not FIRE_URL_RE.match(url):
-            sys.exit("ao: expected https://api.anthropic.com/v1/claude_code/routines/trig_…/fire")
-        token = getpass.getpass("Token (hidden): ").strip()
-        if not token:
-            sys.exit("ao: no token given")
-        set_repo_secret(p["repo"], "AGENT_ROUTINE_FIRE_URL", url)
-        set_repo_secret(p["repo"], "AGENT_ROUTINE_TOKEN", token)
-        print(f"✓ {p['repo']}: labeling an issue agent:now (or a PR agent:fix) now starts this routine")
         return
     url = user_env("AGENT_NTFY_URL")
     if not url:
@@ -779,7 +750,7 @@ def main():
     s = sp.add_parser("fleet"); s.add_argument("--max", type=int, help="start this many (default: fill up to fleet.max_parallel)")
     s.add_argument("--per-project", type=int); s.add_argument("--project", action="append"); s.add_argument("--json", action="store_true")
     s.add_argument("--run", action="store_true", help="start them as cloud sessions (claude --cloud)"); s.set_defaults(fn=cmd_fleet)
-    s = sp.add_parser("secrets"); s.add_argument("names", nargs="*"); s.add_argument("--routine", action="store_true")
+    s = sp.add_parser("secrets"); s.add_argument("names", nargs="*")
     s.add_argument("--claude", action="store_true", help="store the queue runner's Claude login and turn the runner on")
     s.add_argument("--runner-off", action="store_true", help="pause the queue runner (AGENT_RUNNER=off)")
     s.add_argument("--check", action="store_true"); s.set_defaults(fn=cmd_secrets)
