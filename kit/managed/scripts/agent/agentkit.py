@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1.3.2"
+KIT_VERSION = "1.3.3"
 API_TIMEOUT = int(os.environ.get("AGENTKIT_API_TIMEOUT", "60"))
 STALE_WIP_HOURS = 24
 

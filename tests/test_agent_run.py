@@ -128,6 +128,14 @@ class PlanTest(unittest.TestCase):
         schema = json.loads(args.split("--json-schema '", 1)[1].rstrip("'"))
         self.assertEqual(schema["properties"]["verdict"]["enum"], ["pass", "fail"])
 
+    def test_every_mode_runs_in_auto_mode(self):
+        # allowed_bots turns off the action's default auto mode, so the plan sets it
+        gh = FakeGitHub([raw(6, ["agent:validate"], "pr"), raw(3, ["agent:ready"], body=CRITERIA)], prs={6: pr(6)})
+        self.assertTrue(ar.decide(gh, OPTS)["claude_args"].startswith("--permission-mode auto "))
+        for n, mode in ((6, "validate"), (3, "work")):
+            out = ar.decide(gh, OPTS, n, mode)
+            self.assertIn("--permission-mode auto", out.get("claude_args", ""), (n, mode, out))
+
     def test_forks_and_foreign_branches_are_never_run(self):
         gh = FakeGitHub([raw(5, ["agent:fix"], "pr"), raw(6, ["agent:validate"], "pr")],
                         prs={5: pr(5, head_repo="stranger/proj"), 6: pr(6, ref="feature/mine")})
@@ -346,6 +354,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(t.count("secrets.CLAUDE_CODE_OAUTH_TOKEN }}"), 1)
         for bad in ("github.event.issue.title", "github.event.issue.body", "github.event.comment", "github.event.pull_request.title"):
             self.assertNotIn(bad, t)
+
+    def test_only_the_runners_own_bot_may_start_the_agent(self):
+        import re
+        bots = re.findall(r"^\s*allowed_bots:\s*(\S+)", self.TEXT, re.M)
+        self.assertEqual(bots, ["github-actions"])  # never '*', never another bot
+        self.assertNotIn("allowed_non_write_users", self.TEXT)
 
 
 if __name__ == "__main__":

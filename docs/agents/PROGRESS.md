@@ -38,6 +38,22 @@ First run (2026-12-09, spec for #4): the spec run worked. It took 7 turns, 37s a
   leaves the repo's own copies untouched. A branch that does change them must match the kit exactly. **After
   merging a kit PR, run `ao sync agent-ops`** (or ask a session to "sync the kit"), then roll out to the projects.
 
+First build and validation (2026-12-11, #4 → PR #6):
+- **The build:** 24 turns, 189s, $0.66. It matched the spec. Auto mode's safety check denied two shell calls (a
+  Python file rewrite and a grep/sed chain); the agent finished anyway.
+- **3, 4: confirmed.** The push worked, and the PR opened as a draft labeled `agent:validate`. **2: confirmed**,
+  since `agent-verify` ran on the `claude[bot]` PR.
+- **5: confirmed.** The verdict arrived as structured output; the validator ran read-only. 7 turns, 25s, $0.21.
+  It passed all 9 criteria.
+- **6: half.** Marking the PR ready (GraphQL) works. The chained run failed, though: claude-code-action refuses
+  runs whose actor is a bot, and `workflow_dispatch` with `GITHUB_TOKEN` runs as `github-actions[bot]`. The
+  scheduled retry ran under the owner's account, so it went through. Fixed in kit 1.3.3 with
+  `allowed_bots: github-actions` plus an explicit `--permission-mode auto`, because `allowed_bots` turns off the
+  action's default auto mode.
+- **Still open:** 1 (hooks: no sign either way) and 7 (what a usage-limit stop looks like).
+- **Schedule:** GitHub ran the 2-hourly schedule only about twice a day. Labels and the runner's own dispatch
+  start runs immediately, so the schedule only matters for retries.
+
 ## Projects
 - dst-syndicate, news-aggregator, montessori: kit 1.2.0 merged. 1.3.0 (the runner) waits for phase 2.
 - news-aggregator: `allow_default_push: digests/**, state/**`. Its digest routine pushes from inside the CLI (the
