@@ -178,7 +178,8 @@ def decide(gh: GitHub, opts: dict, explicit_number: int | None = None, explicit_
     if mode != "none":
         skill = {"spec": "spec", "work": "next-task", "fix": "next-task", "validate": "validate"}[mode]
         out["prompt"] = f"/{skill} {number}"
-        args = [f"--max-turns {opts['max_turns'][mode]}"]
+        # auto mode, as the action's default would give; allowed_bots in the workflow turns that default off
+        args = ["--permission-mode auto", f"--max-turns {opts['max_turns'][mode]}"]
         if mode == "validate":
             args += [f"--disallowedTools {READ_ONLY}", "--json-schema '" + json.dumps(VERDICT_SCHEMA, separators=(",", ":")) + "'"]
         out["claude_args"] = " ".join(args)

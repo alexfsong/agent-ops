@@ -1,7 +1,9 @@
 """Cloud-first pieces: agent trails on items, the fleet plan, the cockpit's session links, `ao secrets`, and the
-agent-events script that sends phone pushes and fires routines from GitHub Actions."""
+agent-events script that sends phone pushes from GitHub Actions."""
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -26,7 +28,8 @@ def load(name, path):
     return mod
 
 
-ao = load("ao_fleet", ROOT / "bin" / "ao")
+AO_PATH = ROOT / "bin" / "ao"
+ao = load("ao_fleet", AO_PATH)
 ev = load("agent_events", AGENT_DIR / "agent-events")
 
 S1, S2 = "https://claude.ai/code/session_01AAA", "https://claude.ai/code/session_01BBB"
@@ -112,7 +115,7 @@ class SecretsTest(unittest.TestCase):
         def fake_run(cmd, **kw):
             calls.append((cmd, kw.get("input")))
             return subprocess.CompletedProcess(cmd, 0, "", "")
-        a = mock.Mock(names=[], check=False, routine="--routine" in argv, claude="--claude" in argv,
+        a = mock.Mock(names=[], check=False, claude="--claude" in argv,
                       runner_off="--runner-off" in argv)
         with mock.patch.object(ao, "load_config", return_value=json.loads(json.dumps(self.CFG))), \
                 mock.patch.object(ao, "user_env", side_effect=lambda n: env_values.get(n)), \
@@ -139,14 +142,22 @@ class SecretsTest(unittest.TestCase):
         calls = self.run_cmd(["--runner-off"], {})
         self.assertEqual([json.loads(c[1]) for c in calls], [{"name": "AGENT_RUNNER", "value": "off"}])
 
-    def test_routine_trigger(self):
-        url = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABC/fire"
-        calls = self.run_cmd(["--routine"], {}, [url])
-        self.assertEqual([c[0][3] for c in calls], ["AGENT_ROUTINE_FIRE_URL", "AGENT_ROUTINE_TOKEN"])
-        self.assertEqual([c[1] for c in calls], [url, "tok-123"])
-        self.assertTrue(all("tok-123" not in " ".join(c[0]) for c in calls))
-        with self.assertRaises(SystemExit):
-            self.run_cmd(["--routine"], {}, ["https://evil.example/fire"])
+    def test_routine_flag_is_gone(self):
+        self.assertEqual(ao.EVENT_SECRETS, ("AGENT_NTFY_URL", "AGENT_NTFY_TOKEN"))
+        self.assertFalse(hasattr(ao, "FIRE_URL_RE"))
+        r = subprocess.run([sys.executable, str(AO_PATH), "secrets", "x", "--routine"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("unrecognized arguments", r.stderr)
+        h = subprocess.run([sys.executable, str(AO_PATH), "secrets", "-h"], capture_output=True, text=True)
+        self.assertNotIn("--routine", h.stdout)
+
+    def test_routines_sheet_has_only_weekly_review(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            ao.cmd_routines(mock.Mock())
+        self.assertIn("## weekly review", out.getvalue())
+        self.assertNotIn("## worker", out.getvalue())
+        self.assertFalse((Path(ao.AO_HOME) / "routines" / "worker.md").exists())
 
 
 class DecideTest(unittest.TestCase):
@@ -169,11 +180,9 @@ class DecideTest(unittest.TestCase):
         self.assertIsNone(ev.decide("issues", self.issue_ev("agent:ready"), self.R))
         self.assertIsNone(ev.decide("issues", dict(self.issue_ev("agent:blocked"), action="unlabeled"), self.R))
 
-    def test_dispatch(self):
-        self.assertEqual(ev.decide("issues", self.issue_ev("agent:now"), self.R)["fire"]["number"], 12)
-        self.assertEqual(ev.decide("pull_request_target", self.pr_ev("agent:fix"), self.R)["fire"]["kind"], "PR")
-        self.assertIsNone(ev.decide("pull_request_target", self.pr_ev("agent:fix", head="stranger/proj"), self.R))
-        self.assertIsNone(ev.decide("pull_request_target", self.pr_ev("agent:now"), self.R))
+    def test_now_and_fix_labels_do_nothing(self):
+        self.assertIsNone(ev.decide("issues", self.issue_ev("agent:now"), self.R))
+        self.assertIsNone(ev.decide("pull_request_target", self.pr_ev("agent:fix"), self.R))
 
     def test_ci(self):
         run = lambda c, b: {"workflow_run": {"name": "agent-verify", "conclusion": c, "head_branch": b, "html_url": "u",
@@ -194,9 +203,8 @@ class DecideTest(unittest.TestCase):
 
 
 class Fake(BaseHTTPRequestHandler):
-    """GitHub's comments API, ntfy and the routine /fire endpoint, all on one local port."""
+    """GitHub's comments API and ntfy, both on one local port."""
     got: list = []
-    fire_status = 200
 
     def do_GET(self):
         if "/comments" in self.path:
@@ -208,10 +216,6 @@ class Fake(BaseHTTPRequestHandler):
     def do_POST(self):
         data = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         Fake.got.append((self.path, dict(self.headers), data))
-        if self.path.endswith("/fire"):
-            ok = Fake.fire_status == 200
-            return self.reply(Fake.fire_status, {"type": "routine_fire", "claude_code_session_id": "session_01NEW",
-                                                 "claude_code_session_url": "https://claude.ai/code/session_01NEW"} if ok else {"error": "no"})
         self.reply(200, {})
 
     def reply(self, code, obj):
@@ -255,31 +259,16 @@ class AgentEventsScriptTest(unittest.TestCase):
         self.assertIn("Should the cap be 1M or 10M?", body)
         self.assertEqual(headers["Click"], S1)
 
-    def test_label_now_fires_the_routine_then_pushes_the_new_session(self):
-        r, got = self.run_script("issues", DecideTest().issue_ev("agent:now"), AGENT_NTFY_URL=self.base + "/topic",
-                                 AGENT_ROUTINE_FIRE_URL=self.base + "/v1/claude_code/routines/trig_01X/fire", AGENT_ROUTINE_TOKEN="rt")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        (fpath, fh, fbody), (npath, nh, _) = got
-        self.assertEqual(fh["Authorization"], "Bearer rt")
-        self.assertEqual(fh["Anthropic-Beta"], "experimental-cc-routine-2026-04-01")
-        self.assertIn("item: 12", json.loads(fbody)["text"])
-        self.assertEqual((npath, nh["Click"]), ("/topic", "https://claude.ai/code/session_01NEW"))
-
-    def test_failed_fire_fails_the_run_and_says_so(self):
-        Fake.fire_status = 401
-        try:
-            r, got = self.run_script("issues", DecideTest().issue_ev("agent:now"), AGENT_NTFY_URL=self.base + "/topic",
-                                     AGENT_ROUTINE_FIRE_URL=self.base + "/fire", AGENT_ROUTINE_TOKEN="bad")
-        finally:
-            Fake.fire_status = 200
-        self.assertEqual(r.returncode, 1)
-        self.assertEqual(got[-1][0], "/topic")
-        self.assertEqual(got[-1][1]["Priority"], "high")
+    def test_stale_routine_secrets_are_ignored(self):
+        for name, event in (("issues", DecideTest().issue_ev("agent:now")), ("pull_request_target", DecideTest().pr_ev("agent:fix"))):
+            r, got = self.run_script(name, event, AGENT_NTFY_URL=self.base + "/topic",
+                                     AGENT_ROUTINE_FIRE_URL=self.base + "/fire", AGENT_ROUTINE_TOKEN="rt")
+            self.assertEqual((r.returncode, got), (0, []), r.stderr)
 
     def test_without_secrets_it_does_nothing_and_passes(self):
-        r, got = self.run_script("issues", DecideTest().issue_ev("agent:now"))
-        self.assertEqual((r.returncode, got), (0, []))
-        self.assertIn("one-tap dispatch is off", r.stdout)
+        r, got = self.run_script("issues", DecideTest().issue_ev("agent:blocked"))
+        self.assertEqual((r.returncode, got), (0, []), r.stderr)
+        self.assertIn("phone pushes are off", r.stdout)
 
 
 class KitInstallTest(unittest.TestCase):

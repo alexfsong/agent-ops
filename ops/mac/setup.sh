@@ -170,6 +170,6 @@ Next:
   · Open a new terminal, then: ao cockpit          (what needs you, with links to each agent's session)
   · ao fleet                                      (what agents would start now; ao fleet --run starts them in the cloud)
   · From anywhere: open a session on agent-ops and type /fleet
-  · ao routines                                   (scheduled workers and one-tap dispatch, set up at claude.ai/code)
+  · ao routines                                   (the weekly review routine, set up at claude.ai/code)
   · docs/RUNBOOK.md                               (daily flow, adding a project, troubleshooting)
 EOF

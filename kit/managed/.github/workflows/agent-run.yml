@@ -103,6 +103,10 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The runner starts its next run with GITHUB_TOKEN, so that run's actor is github-actions[bot]. Only this
+          # repo's own workflows act as it (a fork's PR gets a read-only token and can't start runs). No other bot.
+          # Setting this turns off the action's default auto mode, so agent-run passes --permission-mode auto.
+          allowed_bots: github-actions
           prompt: ${{ steps.plan.outputs.prompt }}
           claude_args: ${{ steps.plan.outputs.claude_args }}
         env:

@@ -18,7 +18,6 @@
       "repo": "alexfsong/dst-syndicate",
       "stack": "hardhat",
       "weight": 2,
-      "worker_schedule": "17 9 * * 1,4",
       "notes": "TERAO play-money coin + Governor on Base Sepolia. Agents never deploy or touch the network."
     },
     {
@@ -37,14 +36,13 @@
       "repo": "alexfsong/news-aggregator",
       "stack": "python",
       "weight": 1,
-      "worker_schedule": "17 9 * * 2,5",
       "kit_options": {
         "allow_default_push": [
           "digests/**",
           "state/**"
         ]
       },
-      "notes": "Scheduled AI news digest. Its own digest routine (environment news-aggregator-env) commits digests/ and state/ to the default branch and emails via Resend; the worker routine uses Default, which has no Resend key."
+      "notes": "Scheduled AI news digest. Its own digest routine (environment news-aggregator-env) commits digests/ and state/ to the default branch and emails via Resend."
     },
     {
       "name": "montessori",
