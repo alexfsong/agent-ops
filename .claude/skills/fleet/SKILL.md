@@ -1,7 +1,7 @@
 ---
 name: fleet
-description: Run and watch the user's agents across all their projects from this one session. Show what each agent is doing and what needs the user, start cloud sessions on approved queue items (or on a task the user types), relay answers and instructions to running agents, open the live Agents pane (the cockpit) and tidy finished sessions. Use for "status", "what needs me", "cockpit", "run the queue", "start N agents", "answer #N …", "tell the agent on #N …", "what is #N doing", "tidy up".
-argument-hint: "[status | cockpit | run [K] [project] | run <project>#<n> | answer <project>#<n> <text> | tell <project>#<n> <text> | look <project>#<n> | tidy]"
+description: Run and watch the user's agents across all their projects from this one session. Show what each agent is doing and what needs the user, groom a project's backlog with them against its roadmap, start cloud sessions on approved queue items (or on a task the user types), relay answers and instructions to running agents, open the live Agents pane (the cockpit) and tidy finished sessions. Use for "status", "what needs me", "groom <project>", "let's plan montessori", "cockpit", "run the queue", "start N agents", "answer #N …", "tell the agent on #N …", "what is #N doing", "tidy up".
+argument-hint: "[status | groom [project] | cockpit | run [K] [project] | run <project>#<n> | answer <project>#<n> <text> | tell <project>#<n> <text> | look <project>#<n> | tidy]"
 ---
 
 # Fleet: the user's control session for many agents
@@ -39,6 +39,16 @@ session list (Claude app → Code, claude.ai/code, the desktop app), where they 
      GitHub search from `bin/ao links`.
 3. Don't read transcripts (`list_events`) for status. Read one only when asked about one agent.
 4. If the Agents pane isn't open in this session, end with: "For a live view with reply boxes: `/fleet cockpit`."
+
+## groom [project]
+
+Groom with the user here, one project at a time (no project: ask which, listing the active ones from
+`projects.json`). The project must be checked out next to agent-ops (`../<name>`); if it isn't, `add_repo` it and
+clone it there. Then `cd` into it and follow **its** `.claude/skills/groom/SKILL.md`, in its "with the person"
+mode: show the roadmap status and the drafts, file only what they keep, and their approvals go straight to
+`agent:ready` (their words are the approval). Use that repo's `scripts/agent/gh-agent`, never `bin/ao`, for its
+issues. A roadmap edit is the one file change allowed from here: a PR in that repo, which the user merges.
+Approved items are picked up by that repo's runner (when it's on), or `run <project>#<n>` starts one now.
 
 ## run
 
@@ -112,5 +122,6 @@ yes.
   Link them instead: one tap in the GitHub app. The exception is the user's own words: an answer, a direct
   `run <project>#<n>`, or a new task.
 - Never start sessions on `human-only` items. Never start a second agent on an item another session is working.
-- Don't edit files in this repo or the projects from here. That's what the agents you start are for.
+- Don't edit files in this repo or the projects from here. That's what the agents you start are for. The one
+  exception is a roadmap PR the user agreed to while grooming.
 - Everything you report should link somewhere: a session, an issue or a PR.
