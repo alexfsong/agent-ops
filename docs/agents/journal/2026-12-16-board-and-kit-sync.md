@@ -16,3 +16,11 @@
 - The owner wants it all in the cloud. Added `project-setup` (run from the Actions tab). It copies agent-ops' secrets
   into projects, creates the labels and sets `AGENT_RUNNER`. Rewrote the README quick start and RUNBOOK §5 cloud
   first. Only `claude setup-token` needs a terminal, once.
+
+## After merge
+- First live runs worked. kit-sync opened dst-syndicate#4, news-aggregator#4 and Montessori#4 (kit 1.3.4), merged
+  each within about a minute of `verify` passing and deleted the branches; agent-ops was already in sync. The board
+  created "Agents" (users/alexfsong/projects/2), empty for now since no item has an `agent:*` label.
+- The owner wants to work only on dst-syndicate and montessori for now: news-aggregator is `"status": "paused"` in
+  `projects.json`, so kit sync, the board and `project-setup all` skip it. Its digest routine is separate and keeps
+  running. RUNBOOK gains "Pausing a project".

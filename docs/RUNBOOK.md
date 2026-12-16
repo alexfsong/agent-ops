@@ -128,6 +128,13 @@ git switch -c claude/agent-kit && git add -A && git commit -m "Install agent kit
 Then open and merge the PR, run `ao secrets <repo-name>` for pushes, and `ao secrets <repo-name> --claude` to turn on
 the queue runner. Add the repo to the weekly review routine's repositories.
 
+## Pausing a project
+
+Set `"status": "paused"` on its entry in `projects.json` and merge. Kit sync, the board and `project-setup all` then
+skip it, and `ao` commands leave it out (`ao doctor` still lists it). Its runner keeps whatever `AGENT_RUNNER` it
+had: run `project-setup` with the runner `off` first if it was on. The repo's own schedules are untouched. Set it
+back to `"active"` (or delete the line) to resume; the next kit-sync run brings it up to date.
+
 ## Per-project kit options
 
 Set `kit_options` on a project in `projects.json`, then run `ao sync <name>` and commit the result in that repo:
