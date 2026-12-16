@@ -131,7 +131,7 @@ Set `kit_options` on a project in `projects.json`, then run `ao sync <name>` and
 ## Changing the kit
 
 Edit `kit/`, `stacks/` or `bin/ao` here, run `scripts/verify`, and bump `KIT_VERSION` if managed files
-changed. Then roll it out: `ao sync --check` shows drift, and `ao sync` applies it. Each project then gets
+changed. Rolling it out is automatic: when the PR merges, the `kit-sync` workflow opens a sync PR in every active project (agent-ops' own copies too) and merges each one once that repo's `verify` passes. A sync that fails stays open and sends a phone push. Opt a project out with `"kit_sync": "manual"` in `projects.json`. By hand, `ao sync --check` shows drift and `ao sync` applies it. Each project then gets
 a commit on a `claude/agent-kit-<version>` branch and a PR, like any other change.
 
 ## Troubleshooting

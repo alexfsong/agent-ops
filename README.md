@@ -20,6 +20,11 @@ nothing heavy runs on the Mac.
 - **Pushes, and starts from the phone.** Each repo's GitHub Actions push to my phone (ntfy) when an agent starts,
   asks a question, opens a PR or breaks CI. Labeling an issue `agent:now` in the GitHub app starts the Actions
   runner on it (`docs/WORKFLOW.md`).
+- **One board for every project.** The GitHub Project *Agents* lists every open agent issue and PR across the
+  repos, in columns by what it needs: review & merge, needs you, approve spec, and so on. It works in the GitHub
+  app too.
+- **Kit updates roll themselves out.** Merge a kit change here once: `kit-sync` opens a sync PR in every project
+  and merges each one when that repo's checks pass.
 - **Guardrails that are enforced, not requested.** Hooks in every repo block pushes to the default branch,
   force pushes, secrets, deploys and edits to the guardrails themselves. A stop gate makes agents verify
   their work and hand off before they finish.

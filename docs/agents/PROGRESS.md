@@ -1,17 +1,20 @@
 # Progress
 
-## State (2026-12-09)
-- **Spec-driven agents on GitHub Actions** (kit 1.3.0, branch `claude/actions-runner`; design in `docs/WORKFLOW.md`).
-  `agent:spec` → `/spec` posts a spec → a person approves (`agent:ready`/`agent:now`) → `/next-task` builds a draft
-  PR (`agent:validate`) → `/validate`, a fresh read-only agent, checks it against the spec → the runner promotes it to
-  `agent:review` only if `scripts/verify` passes too. Fix loop: one automatic round, then *needs you*.
-  `scripts/agent/agent-run` makes every decision in plain code (`tests/test_agent_run.py`).
-- Steering: a cloud session on the repo with `/next-task <n>`. `/fleet` and the Agents pane stay for watching many
-  sessions (the pane is desktop only).
-- `ao secrets <p> --claude` stores the runner's Claude login and sets `AGENT_RUNNER=on`. `--runner-off` pauses the
-  runner.
-- Retired 2026-12-09: Grafana/OTel, the Docker runner, `ao loop/telemetry/dashboard/board`, the snapshot dashboard.
-  Worker routines and the routine dispatch in `agent-events` retired (issue #4, kit 1.3.2; needs `ao sync`).
+## State (2026-12-16)
+- **Spec-driven agents on GitHub Actions**, kit 1.3.4 in every project (design in `docs/WORKFLOW.md`). `agent:spec` →
+  `/spec` posts a spec → a person approves (`agent:ready`/`agent:now`) → `/next-task` builds a draft PR
+  (`agent:validate`) → `/validate`, a fresh read-only agent, checks it against the spec → the runner promotes it to
+  `agent:review` only if `scripts/verify` passes too. Fix loop: one automatic round, then *needs you*. Every
+  decision is in plain code in `scripts/agent/agent-run`. The first item, #4, went through end to end.
+- The runner is on in agent-ops. In each project it stays off until `ao secrets <p> --claude`.
+- **Board:** the `agent-board` workflow mirrors every open agent item into the GitHub Project "Agents", with an
+  "Agent" column from its labels, every ~20 minutes.
+- **Kit sync:** the `kit-sync` workflow fans out a merged kit change. It opens a sync PR in every active project and in
+  agent-ops itself, and merges each one once that repo's `verify` passes. Both need `AGENT_OPS_TOKEN`
+  (`ao secrets agent-ops --ops-token`).
+- Steering: a cloud session on the repo with `/next-task <n>`.
+- Retired: Grafana/OTel, the Docker runner, `ao loop/telemetry/dashboard/board`, the snapshot dashboard, the worker
+  routines and their dispatch.
 
 ## First run checks (phase 1 "done when")
 The workflow assumes these; the first real run on agent-ops confirms each one:
@@ -37,6 +40,7 @@ First run (2026-12-09, spec for #4): the spec run worked. It took 7 turns, 37s a
 - **Drift check relaxed (the owner approved):** `scripts/verify` lets kit drift pass, with a note, while a branch
   leaves the repo's own copies untouched. A branch that does change them must match the kit exactly. **After
   merging a kit PR, run `ao sync agent-ops`** (or ask a session to "sync the kit"), then roll out to the projects.
+  *Superseded:* kit-sync (below) does that.
 
 First build and validation (2026-12-11, #4 → PR #6):
 - **The build:** 24 turns, 189s, $0.66. It matched the spec. Auto mode's safety check denied two shell calls (a
@@ -55,19 +59,20 @@ First build and validation (2026-12-11, #4 → PR #6):
   start runs immediately, so the schedule only matters for retries.
 
 ## Projects
-- dst-syndicate, news-aggregator, montessori: kit 1.2.0 merged. 1.3.0 (the runner) waits for phase 2.
+- dst-syndicate, news-aggregator, montessori: kit 1.3.3 merged on 2026-12-16 (phase 2), with the runner off.
 - news-aggregator: `allow_default_push: digests/**, state/**`. Its digest routine pushes from inside the CLI (the
-  guard never sees it). Worker routine Tue/Fri in Default (no Resend key there, so issue work can't send email).
+  guard never sees it).
 - montessori: `session_start: quiet`. No worker schedule: agents only take issues you file or `/fleet run`.
 - agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 
 ## Next up
-- Merge `claude/actions-runner`. The workflow only runs from the default branch.
-- You, on the Mac: `claude setup-token`, then `ao secrets agent-ops --claude`.
-- First real item: file an agent-ops issue, label it `agent:spec`, approve the spec, and watch it through. Go through
-  the first run checks above and fix what's off.
-- After merging #4: `ao sync agent-ops`, then roll out kit 1.3.2 to the projects (phase 2). Delete the claude.ai worker
-  routines and any `AGENT_ROUTINE_*` secrets by hand.
+- You: create the classic token and run `ao secrets agent-ops --ops-token`. Then, in the "Agents" project, pick
+  Board layout grouped by "Agent" (views can't be set by API).
+- Merging this PR (kit 1.3.4) is kit-sync's first live run. Check that it merges in the three projects and in
+  agent-ops itself.
+- Turn the runner on per project when you want agents there: `ao secrets <p> --claude`.
+- Delete by hand: the claude.ai worker routines and the `AGENT_ROUTINE_*` secrets in each repo.
+- First run checks 1 (hooks) and 7 (usage-limit stop) are still open; watch the next runs.
 
 ## Gotchas
 - The Agents pane mod lives in the session's machine (`~/.claude/dev-mods/<session>/`), not in the repo's plugin

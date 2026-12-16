@@ -31,6 +31,7 @@ protection for each project's default branch: require a PR and the `agent-verify
 |---|---|---|
 | Your `gh` login | your account | gh's keychain entry (Mac) |
 | `AGENT_NTFY_URL` (your ntfy topic) | anyone who knows it can read and post to it | `~/.claude/settings.json` env, plus each repo's Actions secrets (`ao secrets`) |
+| `AGENT_OPS_TOKEN` | a classic token (`repo`, `workflow`, `project`): write access to all your repos and their workflows, and your Projects | agent-ops' Actions secrets only (`ao secrets agent-ops --ops-token`). Only the `agent-board` and `kit-sync` workflows read it: they run from `main` on schedule, push or dispatch, never on a PR, and their scripts sit under `.github/workflows/`, which agents can't edit. Give it an expiry |
 | `CLAUDE_CODE_OAUTH_TOKEN` | your Claude subscription (`claude setup-token`); anyone with it can use your plan | each repo's Actions secrets (`ao secrets <project> --claude`); passed only to the agent step |
 
 `ao` hands tokens to `gh secret set` on stdin, so they never appear on a

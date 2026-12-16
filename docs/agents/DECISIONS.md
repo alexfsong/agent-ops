@@ -9,6 +9,19 @@ Why things are the way they are. Newest first. One entry per decision: date, dec
   claude.ai worker routines are now unused: delete them by hand. Projects on an older kit keep their old dispatch
   until `ao sync`.
 
+- 2026-12-16 · **Kit changes fan out by themselves, and a GitHub Project shows every agent item.** The owner asked
+  for kit updates to stop being a bottleneck ("they should just auto approve") and for one place to find and
+  merge work.
+  - **Kit sync.** The review happens once, on the kit PR in agent-ops. After merge, `kit-sync` opens a sync PR in
+    each project and merges it once that repo's own `verify` has run and every check passed. A failure stays
+    open and sends a push. `"kit_sync": "manual"` opts a project out.
+  - **Board.** `agent-board` mirrors agent items into the "Agents" Project.
+  - **The token.** Both need `AGENT_OPS_TOKEN`, a classic token. GITHUB_TOKEN can't write to other repos or
+    their workflows, and user-owned Projects can't be reached with a fine-grained token. To keep that token away
+    from agents, both workflows run only from `main` (schedule, push, dispatch: never on a PR), and their scripts
+    live under `.github/workflows/lib/`, which the guard already blocks.
+  - **Alternatives:** GitHub's built-in auto-add (one workflow per repo, and the Free plan allows only one; no
+    column from labels); a saved search across repos (no columns); syncing by hand.
 - 2026-12-09 · **In agent-ops, queue agents may edit the kit's source (`kit/`, `stacks/`); the owner's PR
   review is the check.** Nearly all agent-ops work is kit work, and the guard blocked it all, so the queue was
   useless here. The repo's own live copies (`scripts/agent/`, `.github/workflows/`, `.claude/…`) stay guarded,
