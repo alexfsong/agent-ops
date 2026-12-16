@@ -1,7 +1,7 @@
 # Phone pushes for the agent queue: scripts/agent/agent-events explains what each event does.
 # Managed by agent-ops: edit the template there, then `ao sync`.
 # Secrets (each optional; set them with `ao secrets` in agent-ops):
-#   AGENT_NTFY_URL (+ AGENT_NTFY_TOKEN)             pushes: blocked, PR ready, CI failing, started, proposed
+#   AGENT_NTFY_URL (+ AGENT_NTFY_TOKEN)             pushes: needs you, needs your approval, PR ready, CI failing, started
 # agent:now / agent:fix start the Actions runner (agent-run.yml), not this workflow.
 # The script always comes from the default branch, never from a PR, and no event text reaches a shell.
 name: agent-events

@@ -298,6 +298,18 @@ def cmd_new(a):
     print(it["html_url"])
 
 
+def cmd_review(a):
+    """Write this week's roadmap and review into the repo's one review issue (made the first time)."""
+    repo = ak.repo_slug()
+    body = f"{ak.REVIEW_TAG}\n{_body(a)}"
+    found = ak.review_issue(repo)
+    if found:
+        it = ak.api("PATCH", f"repos/{repo}/issues/{found['number']}", {"body": body})
+    else:
+        it = ak.api("POST", f"repos/{repo}/issues", {"title": ak.REVIEW_TITLE, "body": body})
+    print(it["html_url"])
+
+
 def cmd_ensure_labels(a):
     done = ak.ensure_labels(ak.repo_slug())
     print("\n".join(done) if done else "labels up to date")
@@ -337,6 +349,7 @@ def main():
     s = sp.add_parser("pr-feedback"); s.add_argument("number", type=int); s.set_defaults(fn=cmd_pr_feedback)
     s = sp.add_parser("new"); s.add_argument("--title", required=True); s.add_argument("--body"); s.add_argument("--body-file")
     s.add_argument("--label", action="append"); s.add_argument("--ready", action="store_true"); s.set_defaults(fn=cmd_new)
+    s = sp.add_parser("review"); s.add_argument("--body"); s.add_argument("--body-file"); s.set_defaults(fn=cmd_review)
     sp.add_parser("ensure-labels").set_defaults(fn=cmd_ensure_labels)
     sp.add_parser("status").set_defaults(fn=cmd_status)
     # `label N -agent:wip` would otherwise be read as an option

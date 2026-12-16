@@ -19,7 +19,7 @@ ar = importlib.util.module_from_spec(importlib.util.spec_from_loader("agent_run"
 loader.exec_module(ar)
 
 REPO = "me/proj"
-OPTS = {"review_budget": 3, "max_wip": 1, "max_turns": dict(ar.MAX_TURNS)}
+OPTS = {"review_budget": 3, "max_wip": 1, "max_turns": dict(ar.MAX_TURNS), "groom": 2, "max_runs_per_day": 12}
 CRITERIA = "## Acceptance criteria\n- [ ] AC1: `x --help` prints usage\n"
 HUMAN, BOT = {"login": "me", "type": "User"}, {"login": "github-actions[bot]", "type": "Bot"}
 
@@ -77,6 +77,15 @@ class FakeGitHub(ar.GitHub):
 
     def dispatch(self, ref, number, mode):
         self.log.append(("dispatch", str(number), mode))
+
+    review = None
+    runs_today = 0
+
+    def review_issue(self):
+        return self.review
+
+    def agent_runs_today(self, stop_at):
+        return min(self.runs_today, stop_at)
 
     def labels(self, n):
         return {x["name"] for x in self.raws[n]["labels"]}
@@ -338,6 +347,103 @@ class AfterTest(unittest.TestCase):
         self.assertIn("agent:spec", gh.labels(4))
 
 
+class GroomTest(unittest.TestCase):
+    STARTED = "2026-12-20T13:47:00Z"
+
+    def env(self, **kw):
+        return {"MODE": "groom", "NUMBER": "", "STARTED_AT": self.STARTED, "AGENT_OUTCOME": "success", **kw}
+
+    def test_the_weekly_run_proposes_a_few_issues_in_auto_mode(self):
+        out = ar.groom_plan(OPTS)
+        self.assertEqual((out["mode"], out["number"], out["prompt"]), ("groom", "", "/groom 2"))
+        self.assertIn("--permission-mode auto", out["claude_args"])
+        self.assertIn("--max-turns 40", out["claude_args"])
+
+    def test_kit_option_sets_how_many_and_zero_turns_it_off(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / ".claude").mkdir()
+            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 0}}))
+            self.assertEqual(ar.groom_plan(ar.options(d))["mode"], "none")
+            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 4}}))
+            self.assertEqual(ar.groom_plan(ar.options(d))["prompt"], "/groom 4")
+        self.assertEqual(ar.options("/nonexistent")["groom"], ar.GROOM)
+
+    def test_new_proposals_are_reported_and_old_ones_are_not(self):
+        gh = FakeGitHub([raw(7, ["agent:proposed"], created="2026-12-20T13:50:00Z"),
+                         raw(8, ["agent:proposed"], created="2026-12-20T13:52:00Z"),
+                         raw(3, ["agent:proposed"], created="2026-12-01T00:00:00Z"),
+                         raw(9, ["agent:ready"], created="2026-12-20T13:55:00Z")])
+        gh.review = {"number": 2, "html_url": "https://github.com/me/proj/issues/2", "updated_at": "2026-12-20T13:58:00Z"}
+        pushed = []
+        orig, ar.push = ar.push, lambda *a: pushed.append(a)
+        try:
+            self.assertEqual(ar.after(gh, self.env()), ["2 new proposal(s): #7, #8", "review issue updated"])
+        finally:
+            ar.push = orig
+        self.assertEqual(gh.log, [], "grooming changes no labels and starts nothing")
+        title, message, url, priority = pushed[0][:4]
+        self.assertIn("weekly review", title)
+        self.assertIn("#7 t7", message)
+        self.assertEqual((url, priority), ("https://github.com/me/proj/issues/2", "default"))
+
+    def test_nothing_new_a_failure_and_the_usage_limit_are_told_apart(self):
+        gh = FakeGitHub([raw(3, ["agent:proposed"])])
+        self.assertEqual(ar.after(gh, self.env()), ["groomed: nothing new to propose"])
+        self.assertIn("failed", ar.after(gh, self.env(AGENT_OUTCOME="failure"))[0])
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump([{"type": "result", "result": "Claude usage limit reached"}], fh)
+        try:
+            self.assertIn("usage limit", ar.after(gh, self.env(AGENT_OUTCOME="failure", EXECUTION_FILE=fh.name))[0])
+        finally:
+            os.unlink(fh.name)
+        self.assertEqual(gh.log, [])
+
+    def test_the_report_comes_from_the_agents_last_message(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+            json.dump([{"type": "assistant"}, {"type": "result", "result": " Shipped: #4\n", "num_turns": 9}], fh)
+        try:
+            self.assertEqual(ar.result_text(fh.name), "Shipped: #4")
+        finally:
+            os.unlink(fh.name)
+        self.assertEqual(ar.result_text(""), "")
+
+
+class DailyCapTest(unittest.TestCase):
+    def test_the_cap_stops_runs_but_not_one_you_start_by_hand(self):
+        gh = FakeGitHub([])
+        planned = {"mode": "work", "number": "4", "ref": "", "reason": "top of the queue"}
+        gh.runs_today = 11
+        self.assertEqual(ar.apply_daily_cap(dict(planned), gh, OPTS, False)["mode"], "work")
+        gh.runs_today = 12
+        out = ar.apply_daily_cap(dict(planned), gh, OPTS, False)
+        self.assertEqual(out["mode"], "none")
+        self.assertIn("daily cap", out["reason"])
+        self.assertEqual(ar.apply_daily_cap(dict(planned), gh, OPTS, True)["mode"], "work")
+        self.assertEqual(ar.apply_daily_cap(dict(planned), gh, dict(OPTS, max_runs_per_day=0), False)["mode"], "work")
+
+    def test_only_runs_whose_agent_step_ran_count(self):
+        ran = [{"steps": [{"name": "Plan", "conclusion": "success"}, {"name": "Agent", "conclusion": "failure"}]}]
+        idle = [{"steps": [{"name": "Plan", "conclusion": "success"}, {"name": "Agent", "conclusion": "skipped"}]}]
+        runs = [{"id": 1, "status": "completed", "conclusion": "success", "jobs": ran},
+                {"id": 2, "status": "completed", "conclusion": "success", "jobs": idle},
+                {"id": 3, "status": "completed", "conclusion": "skipped", "jobs": ran},
+                {"id": 4, "status": "completed", "conclusion": "failure", "jobs": ran}]
+        self.assertEqual(ar.count_agent_runs(runs, lambda r: r["jobs"], 10), 2)
+        self.assertEqual(ar.count_agent_runs(runs, lambda r: r["jobs"], 1), 1)
+
+    def test_one_push_when_the_cap_is_reached(self):
+        pushed = []
+        orig, ar.push = ar.push, lambda *a: pushed.append(a)
+        try:
+            for before in (10, 11, 12):
+                ar.after_cap({"RUNS_TODAY": str(before), "MAX_RUNS": "12", "GITHUB_REPOSITORY": REPO})
+            ar.after_cap({})
+        finally:
+            ar.push = orig
+        self.assertEqual(len(pushed), 1)
+        self.assertIn("daily cap", pushed[0][0])
+
+
 class WorkflowTest(unittest.TestCase):
     TEXT = (ROOT / "kit" / "managed" / ".github" / "workflows" / "agent-run.yml").read_text()
 
@@ -354,6 +460,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(t.count("secrets.CLAUDE_CODE_OAUTH_TOKEN }}"), 1)
         for bad in ("github.event.issue.title", "github.event.issue.body", "github.event.comment", "github.event.pull_request.title"):
             self.assertNotIn(bad, t)
+
+    def test_the_weekly_grooming_schedule_matches_the_runner(self):
+        self.assertIn(f'- cron: "{ar.GROOM_SCHEDULE}"', self.TEXT)
+        self.assertIn("SCHEDULE: ${{ github.event.schedule }}", self.TEXT)
+        self.assertIn("options: [auto, spec, work, fix, validate, groom]", self.TEXT)
+        self.assertIn("RUNS_TODAY: ${{ steps.plan.outputs.runs_today }}", self.TEXT)
+        self.assertIn("      - name: Agent\n", self.TEXT)  # the daily cap counts runs by this step's name
 
     def test_only_the_runners_own_bot_may_start_the_agent(self):
         import re

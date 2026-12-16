@@ -2,6 +2,17 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-16 · **Weekly grooming on the runner, a visible roadmap, and a daily cap (kit 1.3.5).** The owner wants a
+  push whenever something needs their approval, to see the roadmap during grooming (they don't remember what's in
+  it), and a guard against runaway work. So: `agent:proposed` pushes at normal priority with what to do; on
+  Sundays the runner runs `/groom 2`, which ties each proposal to a roadmap item, drafts a roadmap when it's empty,
+  and rewrites one "📍 Roadmap and weekly review" issue per repo (owner comments there steer next week); and
+  `max_runs_per_day` (12) stops a repo's agent runs for the rest of the UTC day, with one push, except runs
+  started by hand. Grooming runs inside agent-run (same setup, guards, concurrency and cap) rather than as a
+  second workflow. The cap counts runs whose Agent step ran, from the Actions API, so it needs no stored state.
+  Alternatives: the claude.ai weekly review routine (never scheduled; needs a separate setup and doesn't link
+  proposals to the roadmap); a spend cap (Pro has no per-run price, so runs are the unit).
+
 - 2026-12-11 · **Worker routines and the routine dispatch are retired (kit 1.3.2).** `agent:now` / `agent:fix` start
   the Actions runner only; keeping a second way to start an agent invites double runs on one item. Removed: the
   dispatch in `agent-events`, `ao secrets --routine`, `routines/worker.md`, `worker_schedule`. The weekly review
