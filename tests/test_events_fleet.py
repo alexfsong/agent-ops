@@ -107,7 +107,7 @@ class CockpitTest(unittest.TestCase):
 
 
 class SecretsTest(unittest.TestCase):
-    CFG = {"projects": [{"name": "a", "repo": "me/a", "weight": 1, "status": "active"}]}
+    CFG = {"control_repo": "me/ops", "projects": [{"name": "a", "repo": "me/a", "weight": 1, "status": "active"}]}
 
     def run_cmd(self, argv, env_values, inputs=()):
         calls = []
@@ -116,7 +116,7 @@ class SecretsTest(unittest.TestCase):
             calls.append((cmd, kw.get("input")))
             return subprocess.CompletedProcess(cmd, 0, "", "")
         a = mock.Mock(names=[], check=False, claude="--claude" in argv,
-                      runner_off="--runner-off" in argv)
+                      runner_off="--runner-off" in argv, ops_token="--ops-token" in argv)
         with mock.patch.object(ao, "load_config", return_value=json.loads(json.dumps(self.CFG))), \
                 mock.patch.object(ao, "user_env", side_effect=lambda n: env_values.get(n)), \
                 mock.patch.object(ao.shutil, "which", return_value="/usr/bin/gh"), \
@@ -137,6 +137,10 @@ class SecretsTest(unittest.TestCase):
         self.assertTrue(all("tok-123" not in " ".join(c[0]) for c in calls))  # never on a command line
         var = [c for c in calls if "actions/variables/AGENT_RUNNER" in " ".join(c[0])]
         self.assertEqual(json.loads(var[0][1]), {"name": "AGENT_RUNNER", "value": "on"})
+
+    def test_ops_token_goes_to_the_control_repo_only(self):
+        calls = self.run_cmd(["--ops-token"], {})
+        self.assertEqual(calls, [(["gh", "secret", "set", "AGENT_OPS_TOKEN", "-R", "me/ops"], "tok-123")])
 
     def test_runner_off(self):
         calls = self.run_cmd(["--runner-off"], {})

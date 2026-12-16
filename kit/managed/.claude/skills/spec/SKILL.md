@@ -60,7 +60,7 @@ else could check the result.
    it. Start the spec with the line `**Needs a person:** touches <paths>, so build it in a steered session (label
    agent:human-only), not the queue.` Or split off the part that doesn't touch them.
    A spec that changes the kit's source says so under *Assumptions and risks*. The change reaches every project
-   after `ao sync`, which a person runs after merge, so don't make syncing a criterion.
+   after `ao sync`, which agent-ops' kit-sync workflow runs after merge, so don't make syncing a criterion.
 5. **Size l: split it.** Don't spec the whole thing. Post the split as the spec, with a one-line goal for each part.
    Create each part with `scripts/agent/gh-agent new --title "…" --body-file <file> --label agent:spec`, so that each
    one gets its own spec.

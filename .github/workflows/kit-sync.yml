@@ -1,0 +1,45 @@
+# agent-ops only (not part of the kit). When a kit change merges here, sync every active project (this repo's own
+# copies too) and merge each sync PR once that project's checks pass. The review happens once, on the kit PR here.
+# A failed or stuck sync stays open and sends a phone push. Opt a project out with "kit_sync": "manual" in
+# projects.json. Needs the secret AGENT_OPS_TOKEN, a classic token with the `repo`, `workflow` and `project` scopes
+# (`ao secrets agent-ops --ops-token`): writing to other repos and their workflows is out of GITHUB_TOKEN's reach.
+name: kit-sync
+on:
+  push:
+    branches: [main]
+    paths: ["kit/**", "stacks/**", "bin/ao", "projects.json"]
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: "Project names, space-separated (empty: every active project)"
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: kit-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: agent-ops
+          persist-credentials: false
+      - name: Sync the projects and merge what passes
+        working-directory: agent-ops
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_OPS_TOKEN }}
+          AGENT_NTFY_URL: ${{ secrets.AGENT_NTFY_URL }}
+          AGENT_NTFY_TOKEN: ${{ secrets.AGENT_NTFY_TOKEN }}
+          PROJECTS: ${{ inputs.projects }}
+          SOURCE_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "kit-sync: no AGENT_OPS_TOKEN secret yet: run ao secrets agent-ops --ops-token"
+            exit 0
+          fi
+          gh auth setup-git
+          python3 .github/workflows/lib/kit_sync.py

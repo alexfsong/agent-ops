@@ -669,7 +669,7 @@ def set_repo_variable(repo: str, name: str, value: str) -> None:
 def cmd_secrets(a):
     """Secrets for each project's workflows: AGENT_NTFY_URL (phone pushes) for every project; with --claude, the
     queue runner's Claude login (CLAUDE_CODE_OAUTH_TOKEN) plus the variable AGENT_RUNNER=on; with --runner-off,
-    the runner paused."""
+    the runner paused; with --ops-token, agent-ops' own AGENT_OPS_TOKEN (the board and kit sync workflows)."""
     cfg = load_config()
     ps = projects(cfg, a.names or None)
     if a.check:
@@ -684,6 +684,19 @@ def cmd_secrets(a):
         return
     if not shutil.which("gh"):
         sys.exit("ao: needs the gh CLI, signed in (gh auth login)")
+    if a.ops_token:
+        import getpass
+        repo = cfg.get("control_repo") or "alexfsong/agent-ops"
+        print("Create a classic token at https://github.com/settings/tokens/new with the scopes repo, workflow and project\n"
+              "(classic: Projects owned by a user aren't reachable with a fine-grained token). Choose an expiry; when it\n"
+              "runs out, the board and kit sync stop until you run this again.")
+        token = getpass.getpass("Token (hidden): ").strip()
+        if not token:
+            sys.exit("ao: no token given")
+        set_repo_secret(repo, "AGENT_OPS_TOKEN", token)
+        print(f"✓ {repo}: AGENT_OPS_TOKEN stored. The agent-board workflow fills the 'Agents' project within ~20 min "
+              f"(or run it now from the Actions tab); kit-sync runs on the next kit change.")
+        return
     if a.runner_off:
         for p in ps:
             set_repo_variable(p["repo"], "AGENT_RUNNER", "off")
@@ -753,6 +766,7 @@ def main():
     s = sp.add_parser("secrets"); s.add_argument("names", nargs="*")
     s.add_argument("--claude", action="store_true", help="store the queue runner's Claude login and turn the runner on")
     s.add_argument("--runner-off", action="store_true", help="pause the queue runner (AGENT_RUNNER=off)")
+    s.add_argument("--ops-token", action="store_true", help="store agent-ops' AGENT_OPS_TOKEN (board and kit sync)")
     s.add_argument("--check", action="store_true"); s.set_defaults(fn=cmd_secrets)
     s = sp.add_parser("new"); s.add_argument("project"); s.add_argument("title"); s.add_argument("--body"); s.add_argument("--body-file")
     s.add_argument("--ready", action="store_true"); s.add_argument("--now", action="store_true"); s.add_argument("--spec", "--plan", dest="spec", action="store_true", help="have an agent write a spec for you to approve first")
