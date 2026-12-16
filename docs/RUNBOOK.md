@@ -116,7 +116,11 @@ what they need: **Needs you** (with each question word for word), **Working** (w
     stands, what shipped, what's stuck, and the week's proposals. Comment there to steer next week's review.
   - ⏸️ *daily cap reached*: the repo's agents stop until tomorrow (UTC). See "Limits" below.
 - **Steering:** when you want to watch or change course mid-task, open a cloud session on the repo and run
-  `/next-task <n>`. `/validate <pr>` gives you an independent check of any PR.
+  `/next-task <n>`. It claims the item (`agent:wip`), so the runner leaves it alone. `/validate <pr>` gives you an
+  independent check of any PR. From a session on agent-ops, `/fleet run <project>#<n>` starts one for you.
+- **Grooming with an agent:** in a session on agent-ops, `/fleet groom <project>` (or "let's groom montessori"); in
+  a session on the project itself, `/groom`. It shows the roadmap and its draft proposals first and files only what
+  you keep; what you approve in the chat goes straight to `agent:ready`, and a roadmap change becomes a PR.
 - **Weekly:** the runner grooms each repo on Sundays (13:47 UTC): it proposes up to 2 issues tied to the roadmap and
   rewrites the "📍 Roadmap and weekly review" issue. With an empty roadmap, its first proposal is a draft roadmap
   for you to edit and approve. Run it any time: Actions → agent-run → Run workflow, mode `groom`.
@@ -166,7 +170,7 @@ Set `kit_options` on a project in `projects.json` and merge: kit-sync writes the
 {"name": "montessori", "kit_options": {"session_start": "quiet"}}
 {"name": "dst-syndicate", "kit_options": {"max_runs_per_day": 20, "groom": 3, "review_budget": 2}}
 ```
-Runner options: `max_runs_per_day` (12), `review_budget` (3), `max_wip` (1), `groom` (2 proposals a week; 0 is off),
+Runner options: `max_runs_per_day` (12), `review_budget` (3), `max_wip` (1), `groom` (2 proposals a week; 0: the review issue only; `"off"`: no run),
 `max_turns` (`{"work": 150, ...}`).
 
 ## Changing the kit

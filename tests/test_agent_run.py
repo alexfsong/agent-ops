@@ -359,11 +359,13 @@ class GroomTest(unittest.TestCase):
         self.assertIn("--permission-mode auto", out["claude_args"])
         self.assertIn("--max-turns 40", out["claude_args"])
 
-    def test_kit_option_sets_how_many_and_zero_turns_it_off(self):
+    def test_kit_option_sets_how_many_zero_is_review_only_and_off_is_off(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / ".claude").mkdir()
-            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 0}}))
+            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": "off"}}))
             self.assertEqual(ar.groom_plan(ar.options(d))["mode"], "none")
+            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 0}}))
+            self.assertEqual(ar.groom_plan(ar.options(d))["prompt"], "/groom 0")  # the review issue, no proposals
             (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 4}}))
             self.assertEqual(ar.groom_plan(ar.options(d))["prompt"], "/groom 4")
         self.assertEqual(ar.options("/nonexistent")["groom"], ar.GROOM)
