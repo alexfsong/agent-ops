@@ -6,7 +6,9 @@
   (`agent:validate`) → `/validate`, a fresh read-only agent, checks it against the spec → the runner promotes it to
   `agent:review` only if `scripts/verify` passes too. Fix loop: one automatic round, then *needs you*. Every
   decision is in plain code in `scripts/agent/agent-run`. The first item, #4, went through end to end.
-- The runner is on in agent-ops. In each project it stays off until `ao secrets <p> --claude`.
+- The runner is on in agent-ops. In each project it stays off until `project-setup` turns it on.
+- **First live runs (2026-12-16) worked:** kit-sync opened and merged the 1.3.4 PRs in all three projects after
+  `verify` passed, and the board created the "Agents" project (users/alexfsong/projects/2).
 - **Board:** the `agent-board` workflow mirrors every open agent item into the GitHub Project "Agents", with an
   "Agent" column from its labels, every ~20 minutes.
 - **Kit sync:** the `kit-sync` workflow fans out a merged kit change. It opens a sync PR in every active project and in
@@ -66,12 +68,11 @@ First build and validation (2026-12-11, #4 → PR #6):
 - agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 
 ## Next up
-- You, in agent-ops → Settings → Secrets and variables → Actions: add `AGENT_OPS_TOKEN` (classic: `repo`,
-  `workflow`, `project`). Then, in the "Agents" project, pick Board layout grouped by "Agent" (views can't be set by
-  API).
-- Merging this PR (kit 1.3.4) is kit-sync's first live run. Check that it merges in the three projects and in
-  agent-ops itself.
-- Turn the runner on per project when you want agents there: agent-ops → Actions → project-setup (runner `on`).
+- Focus: dst-syndicate and montessori (plus agent-ops). news-aggregator is `paused` in `projects.json`: kit sync,
+  the board and `project-setup all` skip it. Its own digest routine still runs.
+- You: in agent-ops → Actions → project-setup, run it for `dst-syndicate montessori` (space-separated) with the runner `on`. That
+  run is also project-setup's first live test.
+- You: in the "Agents" project, pick Board layout grouped by "Agent" (views can't be set by API).
 - Delete by hand: the claude.ai worker routines and the `AGENT_ROUTINE_*` secrets in each repo.
 - First run checks 1 (hooks) and 7 (usage-limit stop) are still open; watch the next runs.
 

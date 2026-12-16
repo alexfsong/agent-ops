@@ -61,10 +61,13 @@ class MacSetupTest(unittest.TestCase):
         self.assertIn("curl", calls)  # the test notification
         self.assertNotIn("docker", calls)
         self.assertNotIn("security add-generic-password", calls)
-        # Phone pushes: the topic goes to every project's Actions secrets, on stdin, never on a command line.
+        # Phone pushes: the topic goes to every active project's Actions secrets, on stdin, never on a command line.
         topic = env["AGENT_NTFY_URL"]
         sets = [ln for ln in calls.splitlines() if ln.startswith("gh secret set")]
-        self.assertEqual(len(sets), len(json.loads((ROOT / "projects.json").read_text())["projects"]))
+        cfg = json.loads((ROOT / "projects.json").read_text())
+        status = cfg.get("defaults", {}).get("status", "active")
+        active = [p for p in cfg["projects"] if p.get("status", status) == "active"]
+        self.assertEqual(len(sets), len(active))
         self.assertTrue(all(topic not in ln for ln in sets))
         self.assertIn(f"gh stdin: {topic}", calls)
         # Second run: nothing new is written, the ntfy topic is kept.

@@ -36,6 +36,7 @@
       "repo": "alexfsong/news-aggregator",
       "stack": "python",
       "weight": 1,
+      "status": "paused",
       "kit_options": {
         "allow_default_push": [
           "digests/**",
