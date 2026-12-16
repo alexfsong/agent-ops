@@ -11,6 +11,7 @@ on:
     types: [labeled]
   schedule:
     - cron: "41 */2 * * *"
+    - cron: "47 13 * * 0"  # weekly grooming, Sundays: GROOM_SCHEDULE in scripts/agent/agent-run
   workflow_dispatch:
     inputs:
       number:
@@ -20,7 +21,7 @@ on:
       mode:
         description: What to do with it
         type: choice
-        options: [auto, spec, work, fix, validate]
+        options: [auto, spec, work, fix, validate, groom]
         default: auto
 permissions:
   contents: read
@@ -65,6 +66,7 @@ jobs:
           HAS_CLAUDE_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
           INPUT_NUMBER: ${{ inputs.number }}
           INPUT_MODE: ${{ inputs.mode }}
+          SCHEDULE: ${{ github.event.schedule }}  # a cron string, never user text
       - name: Check out the PR's branch
         if: steps.plan.outputs.ref != ''
         run: git switch "$REF"
@@ -124,5 +126,7 @@ jobs:
           STRUCTURED: ${{ steps.agent.outputs.structured_output }}
           EXECUTION_FILE: ${{ steps.agent.outputs.execution_file }}
           VERIFY_EXIT: ${{ steps.verify.outputs.exit }}
+          RUNS_TODAY: ${{ steps.plan.outputs.runs_today }}
+          MAX_RUNS: ${{ steps.plan.outputs.max_runs }}
           AGENT_NTFY_URL: ${{ secrets.AGENT_NTFY_URL }}
           AGENT_NTFY_TOKEN: ${{ secrets.AGENT_NTFY_TOKEN }}

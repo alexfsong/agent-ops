@@ -180,7 +180,9 @@ class DecideTest(unittest.TestCase):
         self.assertEqual((d["title"], d["priority"], d["number"], d["trail"]), ("proj #12 ⛔ needs your answer", "high", 12, True))
         self.assertIsNone(ev.decide("issues", self.issue_ev("agent:review"), self.R))  # the PR's own label pushes instead
         self.assertEqual(ev.decide("pull_request_target", self.pr_ev("agent:review"), self.R)["push"]["title"], "proj PR7 👀 PR ready for review")
-        self.assertEqual(ev.decide("issues", self.issue_ev("agent:proposed"), self.R)["push"]["priority"], "low")
+        p = ev.decide("issues", self.issue_ev("agent:proposed"), self.R)["push"]
+        self.assertEqual(p["priority"], "default")  # it needs you: it shouldn't arrive silently
+        self.assertIn("agent:ready", p["message"])
         self.assertIsNone(ev.decide("issues", self.issue_ev("agent:ready"), self.R))
         self.assertIsNone(ev.decide("issues", dict(self.issue_ev("agent:blocked"), action="unlabeled"), self.R))
 

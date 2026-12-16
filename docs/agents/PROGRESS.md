@@ -14,6 +14,8 @@
 - **Kit sync:** the `kit-sync` workflow fans out a merged kit change. It opens a sync PR in every active project and in
   agent-ops itself, and merges each one once that repo's `verify` passes. Both need `AGENT_OPS_TOKEN`
   (set in agent-ops' settings). `project-setup` hands the secrets out to projects. Nothing needs the Mac.
+- **Weekly grooming (kit 1.3.5):** Sundays 13:47 UTC, `/groom 2` per repo, tied to the roadmap, into one
+  "📍 Roadmap and weekly review" issue. Approvals push at normal priority. Daily cap: 12 agent runs per repo.
 - Steering: a cloud session on the repo with `/next-task <n>`.
 - Retired: Grafana/OTel, the Docker runner, `ao loop/telemetry/dashboard/board`, the snapshot dashboard, the worker
   routines and their dispatch.
@@ -73,6 +75,9 @@ First build and validation (2026-12-11, #4 → PR #6):
 - You: in agent-ops → Actions → project-setup, run it for `dst-syndicate montessori` (space-separated) with the runner `on`. That
   run is also project-setup's first live test.
 - You: in the "Agents" project, pick Board layout grouped by "Agent" (views can't be set by API).
+- After kit 1.3.5 syncs: run agent-run by hand with mode `groom` in montessori (its ROADMAP is the empty template,
+  so the first proposal should be a draft roadmap) and in dst-syndicate. Watch that the review issue is written,
+  the pushes arrive, and the plan step's daily-cap count matches the Actions tab.
 - Delete by hand: the claude.ai worker routines and the `AGENT_ROUTINE_*` secrets in each repo.
 - First run checks 1 (hooks) and 7 (usage-limit stop) are still open; watch the next runs.
 

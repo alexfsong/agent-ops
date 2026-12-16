@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1.3.4"
+KIT_VERSION = "1.3.5"
 API_TIMEOUT = int(os.environ.get("AGENTKIT_API_TIMEOUT", "60"))
 STALE_WIP_HOURS = 24
 
@@ -272,6 +272,14 @@ def classify(repo: str, raw: dict, weight: float = 1.0) -> dict:
     return item
 
 
+def review_issue(repo: str) -> dict | None:
+    """The open roadmap and weekly review issue that `gh-agent review` keeps up to date, if there is one."""
+    for r in api_list(f"repos/{repo}/issues", {"state": "open"}):
+        if "pull_request" not in r and (r.get("body") or "").startswith(REVIEW_TAG):
+            return r
+    return None
+
+
 def fetch_items(repo: str, weight: float = 1.0, include_other: bool = False) -> list[dict]:
     raw = api_list(f"repos/{repo}/issues", {"state": "open", "sort": "created", "direction": "asc"})
     items = [classify(repo, r, weight) for r in raw]
@@ -296,6 +304,8 @@ def build_queue(items: list[dict]) -> list[dict]:
 SPEC_TAG = "<!-- agent-spec -->"  # `gh-agent spec` starts every spec comment with it
 VALIDATE_TAG = "<!-- agent-validate -->"  # the runner's verdict comments: VALIDATE_TAG + " pass" or " fail"
 FAILED_TAG = "<!-- agent-run:failed -->"  # the runner's comment when a run ends without a hand-off
+REVIEW_TAG = "<!-- agent-review -->"  # opens the body of the repo's one roadmap and weekly review issue
+REVIEW_TITLE = "📍 Roadmap and weekly review"
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 _CRITERIA_RE = re.compile(r"^#+\s*acceptance criteria\s*$(.*?)(?=^#+\s|\Z)", re.I | re.M | re.S)
 _CHECKBOX_RE = re.compile(r"^[ \t]*[-*][ \t]*\[[ xX]\][ \t]*(?!AC\d+[:.)]?[ \t]*$)\S", re.M)  # "AC1:" alone is a placeholder

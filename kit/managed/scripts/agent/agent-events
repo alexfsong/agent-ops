@@ -7,7 +7,7 @@ From the GitHub event ($GITHUB_EVENT_NAME, $GITHUB_EVENT_PATH) it
     issue or PR labeled agent:blocked   ⛔ needs your answer (high), with the question and a button to the agent's session
     PR labeled agent:review             👀 PR ready for review
     agent-verify failed on claude/*     ❌ CI failing on an agent branch (high)
-    issue labeled agent:proposed        💡 an agent proposed an issue (low)
+    issue labeled agent:proposed        📝 needs your approval: a spec, or an issue an agent proposed
     labeled agent:wip                   🏗️ an agent started (silent)
 Labeling an issue agent:now or a PR agent:fix starts the Actions runner (agent-run), not this script.
 A missing secret switches the pushes off. Set them with `ao secrets` (agent-ops). Managed by agent-ops: `ao sync` overwrites it.
@@ -26,10 +26,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agentkit as ak  # noqa: E402
 
+HINTS = {  # what to do next, under the title
+    "agent:proposed": "Build it: label agent:ready. Change it first: comment, then label agent:spec. Not wanted: close it.",
+}
 PUSHES = {  # label -> (what, priority, ntfy tags, for issues, for PRs)
     "agent:blocked": ("⛔ needs your answer", "high", "no_entry", True, True),
     "agent:review": ("👀 PR ready for review", "default", "eyes", False, True),
-    "agent:proposed": ("💡 agent proposed an issue", "low", "bulb", True, False),
+    "agent:proposed": ("📝 needs your approval", "default", "memo", True, False),
     "agent:wip": ("🏗️ agent started", "min", "construction", True, True),
 }
 
@@ -56,7 +59,8 @@ def decide(name: str, ev: dict, repo: str) -> dict | None:
     p = PUSHES.get(label)
     if not p or not (p[4] if is_pr else p[3]):
         return None
-    return {"push": {"title": f"{proj} {'PR' if is_pr else '#'}{n} {p[0]}", "message": title, "priority": p[1], "tags": p[2],
+    message = f"{title}\n{HINTS[label]}" if label in HINTS else title
+    return {"push": {"title": f"{proj} {'PR' if is_pr else '#'}{n} {p[0]}", "message": message, "priority": p[1], "tags": p[2],
                      "url": url, "number": n, "trail": label != "agent:proposed", "body": obj.get("body") or "", "label": label}}
 
 

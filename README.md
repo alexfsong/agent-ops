@@ -17,6 +17,11 @@ nothing heavy runs on the Mac.
 - **A live cockpit on the desktop.** `/fleet cockpit` in a session on agent-ops opens the *Agents* pane beside it
   in the desktop app (the phone app doesn't draw mod panes). It lists every session grouped by what it needs from
   you, updates itself every 20 seconds, and has a reply box and an Open link on each card.
+- **A roadmap you can see.** Each Sunday the runner grooms every project against its roadmap: it proposes up to 2
+  issues, each tied to a roadmap item, and keeps a "📍 Roadmap and weekly review" issue up to date. With no roadmap,
+  it drafts one for you to approve.
+- **Limits on runaway work.** Nothing is built without your approval, plus a daily cap per repo, a review budget, one
+  item at a time and two tries per item (`docs/RUNBOOK.md`, "Limits").
 - **Pushes, and starts from the phone.** Each repo's GitHub Actions push to my phone (ntfy) when an agent starts,
   asks a question, opens a PR or breaks CI. Labeling an issue `agent:now` in the GitHub app starts the Actions
   runner on it (`docs/WORKFLOW.md`).

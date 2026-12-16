@@ -3,6 +3,8 @@
 .github/workflows/agent-run.yml calls it before and after its one agent step (docs: agent-ops' docs/WORKFLOW.md).
 
   agent-run plan     pick what this run does. Writes mode, number, ref, prompt and claude_args to $GITHUB_OUTPUT.
+                     The weekly schedule (GROOM_SCHEDULE) or mode "groom" runs /groom instead: it proposes a few
+                     issues as agent:proposed and a push lists them. Nothing is built until a person approves one.
   agent-run after    act on how the agent step ended: chain the next step, release or escalate the item, push.
 
 What it picks, most important first:
@@ -11,7 +13,11 @@ What it picks, most important first:
      spec instead.
 It starts new work (4) only while fewer PRs than the review budget wait for you, nothing else in the repo is
 agent:wip, and the item hasn't failed MAX_ATTEMPTS times since you last approved it.
-Kit options (projects.json -> .claude/agent-kit.json): review_budget, max_wip, max_turns ({"work": 120, ...}).
+The daily cap: once MAX_RUNS_PER_DAY agent runs have happened in this repo today (UTC), nothing more runs until
+tomorrow, except a run you start by hand from the Actions tab. A push tells you when the cap is reached.
+Kit options (projects.json -> .claude/agent-kit.json): review_budget, max_wip, max_turns ({"work": 120, ...}),
+max_runs_per_day,
+groom (proposals per weekly run, default 2; 0 turns weekly grooming off).
 Managed by agent-ops (`ao sync` overwrites it). Python 3.9+, standard library only.
 """
 from __future__ import annotations
@@ -32,7 +38,10 @@ REVIEW_BUDGET = 3   # PRs waiting for a person before the runner stops starting 
 MAX_WIP = 1         # items being worked on at once in this repo (a steering session counts)
 MAX_ATTEMPTS = 2    # failed runs on an item since a person last approved it, before it needs them
 MAX_VALIDATIONS = 2  # failed validations on a PR since a person last asked for a fix, before it needs them
-MAX_TURNS = {"spec": 40, "work": 150, "fix": 100, "validate": 60}
+MAX_RUNS_PER_DAY = 12  # agent runs per repo per UTC day (a whole item is about 3 to 5: spec, build, validate, fix)
+MAX_TURNS = {"spec": 40, "work": 150, "fix": 100, "validate": 60, "groom": 40}
+GROOM = 2           # issues the weekly grooming run may propose
+GROOM_SCHEDULE = "47 13 * * 0"  # Sundays 13:47 UTC; the same string is a cron line in agent-run.yml
 PAUSED_TAG = "<!-- agent-run:paused -->"  # usage limit reached: not counted as a failure
 WORKFLOW = "agent-run.yml"
 LIMIT_RE = re.compile(r"usage limit|limit reached|rate.?limit|out of (?:extra )?usage|resets? (?:at|in)", re.I)
@@ -100,6 +109,17 @@ class GitHub:
         ak.api("POST", "graphql", {"query": "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id})"
                                             " { pullRequest { isDraft } } }", "variables": {"id": node}})
 
+    def agent_runs_today(self, stop_at: int) -> int:
+        """Earlier runs of this workflow today (UTC) whose agent step ran, counted up to stop_at."""
+        today = ak.now_utc().strftime("%Y-%m-%d")
+        runs = ak.api_list(f"repos/{self.repo}/actions/workflows/{WORKFLOW}/runs", {"created": f">={today}"}, limit=200)
+        me = os.environ.get("GITHUB_RUN_ID", "")
+        return count_agent_runs((r for r in runs if str(r.get("id")) != me),
+                                lambda r: ak.api_list(f"repos/{self.repo}/actions/runs/{r['id']}/jobs"), stop_at)
+
+    def review_issue(self) -> dict | None:
+        return ak.review_issue(self.repo)
+
     def dispatch(self, ref: str, number, mode: str) -> None:
         ak.api("POST", f"repos/{self.repo}/actions/workflows/{WORKFLOW}/dispatches",
                {"ref": ref, "inputs": {"number": str(number or ""), "mode": mode}})
@@ -112,7 +132,36 @@ def options(root) -> dict:
     if isinstance(o.get("max_turns"), dict):
         turns.update({k: int(v) for k, v in o["max_turns"].items() if k in turns})
     return {"review_budget": int(o.get("review_budget", REVIEW_BUDGET)), "max_wip": int(o.get("max_wip", MAX_WIP)),
-            "max_turns": turns}
+            "max_turns": turns, "groom": int(o.get("groom", GROOM)),
+            "max_runs_per_day": int(o.get("max_runs_per_day", MAX_RUNS_PER_DAY))}
+
+
+def count_agent_runs(runs, jobs_of, stop_at: int) -> int:
+    """How many runs had an agent step that actually ran (a run that found nothing to do skips it)."""
+    n = 0
+    for r in runs:
+        if n >= stop_at:
+            break
+        if r.get("conclusion") in ("skipped", "cancelled") and r.get("status") == "completed":
+            continue
+        steps = [st for j in jobs_of(r) for st in (j.get("steps") or [])]
+        if any(st.get("name") == "Agent" and st.get("conclusion") not in (None, "skipped") for st in steps):
+            n += 1
+    return n
+
+
+def apply_daily_cap(out: dict, gh: GitHub, opts: dict, by_hand: bool) -> dict:
+    """Turn a planned run into "none" once today's runs reach the cap. A run you start by hand always goes ahead."""
+    cap = opts["max_runs_per_day"]
+    if out["mode"] == "none" or cap <= 0:
+        return out
+    done = gh.agent_runs_today(cap)
+    out.update(runs_today=str(done), max_runs=str(cap))
+    if done >= cap and not by_hand:
+        return {"mode": "none", "number": "", "ref": "", "runs_today": str(done), "max_runs": str(cap),
+                "reason": f"daily cap: {done} agent runs today (max_runs_per_day {cap}). It picks up again tomorrow (UTC); "
+                          f"a run you start from the Actions tab still goes ahead"}
+    return out
 
 
 def _same_repo_agent_pr(gh: GitHub, n: int) -> dict | None:
@@ -186,6 +235,16 @@ def decide(gh: GitHub, opts: dict, explicit_number: int | None = None, explicit_
     return out
 
 
+def groom_plan(opts: dict) -> dict:
+    """The weekly grooming run: /groom proposes up to opts["groom"] issues. It only files agent:proposed issues."""
+    n = opts.get("groom", GROOM)
+    if n <= 0:
+        return {"mode": "none", "number": "", "ref": "", "reason": "weekly grooming is off (kit option groom: 0)"}
+    return {"mode": "groom", "number": "", "ref": "", "reason": f"weekly grooming: up to {n} proposals",
+            "prompt": f"/groom {n}",
+            "claude_args": f"--permission-mode auto --max-turns {opts['max_turns'].get('groom', MAX_TURNS['groom'])}"}
+
+
 # --------------------------------------------------------------------------- after
 def hit_usage_limit(execution_file: str) -> bool:
     try:
@@ -195,14 +254,25 @@ def hit_usage_limit(execution_file: str) -> bool:
     return bool(LIMIT_RE.search(text))
 
 
-def run_report(execution_file: str) -> list[str]:
-    """Turns, cost and denied tool calls from the agent's execution file, for the log and step summary."""
+def _result(execution_file: str) -> dict | None:
     try:
         data = json.loads(Path(execution_file).read_text(errors="replace")) if execution_file else []
     except (OSError, ValueError):
-        return []
-    result = next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), None) \
-        if isinstance(data, list) else None
+        return None
+    if not isinstance(data, list):
+        return None
+    return next((m for m in reversed(data) if isinstance(m, dict) and m.get("type") == "result"), None)
+
+
+def result_text(execution_file: str) -> str:
+    """The agent's final message (the groom report), for the step summary."""
+    r = _result(execution_file)
+    return str(r.get("result") or "").strip() if r else ""
+
+
+def run_report(execution_file: str) -> list[str]:
+    """Turns, cost and denied tool calls from the agent's execution file, for the log and step summary."""
+    result = _result(execution_file)
     if not result:
         return []
     lines = [f"turns {result.get('num_turns', '?')} · {result.get('duration_ms', 0) // 1000}s · "
@@ -304,6 +374,8 @@ def after(gh: GitHub, env: dict) -> list[str]:
     outcome, run_url, ref = env.get("AGENT_OUTCOME", ""), env.get("RUN_URL", ""), env.get("DEFAULT_BRANCH", "main")
     started = env.get("STARTED_AT", "")
     did: list[str] = []
+    if mode == "groom":
+        return after_groom(gh, env, hit_usage_limit(env.get("EXECUTION_FILE", "")))
     if mode in ("", "none") or not n:
         return did
     raw = gh.issue(n)
@@ -384,6 +456,42 @@ def after(gh: GitHub, env: dict) -> list[str]:
     return did
 
 
+def after_groom(gh: GitHub, env: dict, limited: bool) -> list[str]:
+    """No item to release. One push links the roadmap and weekly review issue; each proposal also gets its own
+    'needs your approval' push from agent-events."""
+    started = env.get("STARTED_AT", "")
+    new = [i for i in gh.items() if i["kind"] == "issue" and "agent:proposed" in i["labels"]
+           and (i.get("created_at") or "") >= started]
+    review = gh.review_issue()
+    fresh = bool(review) and (review.get("updated_at") or "") >= started
+    if not new and not fresh:
+        if limited:
+            return ["paused (usage limit): grooming waits for next week, or run it by hand"]
+        if env.get("AGENT_OUTCOME") != "success":
+            return [f"grooming failed ({env.get('AGENT_OUTCOME') or 'unknown'}): see the run log"]
+    proj = gh.repo.split("/")[-1]
+    what = (f"{len(new)} new proposal{'s' * (len(new) != 1)} to approve:\n" + "\n".join(f"#{i['number']} {i['title']}" for i in new)
+            if new else "Nothing new to propose this week.")
+    url = review["html_url"] if review else f"https://github.com/{gh.repo}/issues?q=is%3Aopen+label%3Aagent%3Aproposed"
+    push(f"🗂️ {proj}: weekly review", what + ("\nThe roadmap and the week's report are in the review issue." if review else ""),
+         url, "default" if new else "low", "card_index_dividers")
+    did = [f"{len(new)} new proposal(s): " + ", ".join(f"#{i['number']}" for i in new)] if new else ["groomed: nothing new to propose"]
+    return did + (["review issue updated"] if fresh else [])
+
+
+def after_cap(env: dict) -> None:
+    """The push that tells you the daily cap was reached, sent once: by the run that reaches it."""
+    try:
+        done, cap = int(env.get("RUNS_TODAY") or -1) + 1, int(env.get("MAX_RUNS") or 0)
+    except ValueError:
+        return
+    if cap > 0 and done == cap:
+        repo = env.get("GITHUB_REPOSITORY", "")
+        push(f"⏸️ {repo.split('/')[-1]}: daily cap reached", f"{cap} agent runs today. Agents pick up again tomorrow (UTC). "
+             "Raise it with the kit option max_runs_per_day, or start a run by hand from the Actions tab.",
+             f"https://github.com/{repo}/actions/workflows/{WORKFLOW}", "default", "pause_button")
+
+
 # --------------------------------------------------------------------------- main
 def write_outputs(out: dict) -> None:
     path = os.environ.get("GITHUB_OUTPUT")
@@ -411,8 +519,15 @@ def main(argv: list[str]) -> int:
             out = {"mode": "none", "number": "", "ref": "", "reason": "no CLAUDE_CODE_OAUTH_TOKEN secret: run `ao secrets <project> --claude`"}
         else:
             n = os.environ.get("INPUT_NUMBER", "").strip().lstrip("#")
-            out = decide(gh, options(ak.repo_root() or "."), int(n) if n.isdigit() else None,
-                         os.environ.get("INPUT_MODE") or "auto")
+            mode = os.environ.get("INPUT_MODE") or "auto"
+            opts = options(ak.repo_root() or ".")
+            if mode == "groom" or os.environ.get("SCHEDULE", "") == GROOM_SCHEDULE:
+                out = groom_plan(opts)
+            else:
+                out = decide(gh, opts, int(n) if n.isdigit() else None, mode)
+            by_hand = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and \
+                os.environ.get("GITHUB_ACTOR", "") not in ("github-actions[bot]", "github-actions", "")
+            out = apply_daily_cap(out, gh, opts, by_hand)
         out["started_at"] = ak.now_utc().isoformat(timespec="seconds").replace("+00:00", "Z")
         write_outputs(out)
         print(f"agent-run: {out['mode']} {out.get('number', '')} · {out['reason']}")
@@ -424,7 +539,13 @@ def main(argv: list[str]) -> int:
     if summary and report:
         with open(summary, "a") as fh:
             fh.write("\n".join(f"- {line}" for line in report) + "\n")
+    if os.environ.get("MODE") == "groom" and summary:
+        text = result_text(os.environ.get("EXECUTION_FILE", ""))
+        if text:
+            with open(summary, "a") as fh:
+                fh.write("\n### Grooming report\n\n" + text + "\n")
     did = after(gh, dict(os.environ))
+    after_cap(dict(os.environ))
     print("agent-run: " + ("; ".join(did) if did else "nothing to hand off"))
     return 0
 

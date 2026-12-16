@@ -8,6 +8,9 @@ setup sheet generated from `projects.json` (schedules, repositories, prompts).
 |---|---|---|---|
 | `weekly review` | agent-ops + every project | schedule (`review_schedule`) | grooms each repo (≤2 proposals each), posts a "Weekly agent review" issue |
 
+Optional since kit 1.3.5: each project's runner grooms itself every Sunday on GitHub Actions and keeps a
+"📍 Roadmap and weekly review" issue (`docs/WORKFLOW.md`). This routine adds a cross-project issue on top.
+
 ## Creating one (about 2 minutes each)
 
 1. Go to claude.ai/code/routines → **New routine**. In a local Claude Code session you can also type `/schedule`.

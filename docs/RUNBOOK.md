@@ -98,7 +98,7 @@ what they need: **Needs you** (with each question word for word), **Working** (w
 ## Daily and weekly
 
 - **Delegating:** file an idea as an issue and label it `agent:spec` (or `ao new P "title" --spec`). An agent writes
-  a spec and labels it `agent:proposed`, and you get a push. Read it on your phone:
+  a spec and labels it `agent:proposed`, and you get a 📝 *needs your approval* push. Read it on your phone:
   - if it's right, label it `agent:ready` (or `agent:now` to go next);
   - if it's not, comment what's wrong and label it `agent:spec` again.
 
@@ -110,11 +110,34 @@ what they need: **Needs you** (with each question word for word), **Working** (w
   - ⛔ *needs you*: an agent asked a question, or the runner gave up after two tries. The issue says which and why.
     Answer, then label `agent:ready` (or `agent:fix` on a PR).
   - ❌ *CI failing*: label the PR `agent:fix`, or open a session on it.
+  - 📝 *needs your approval*: a spec, or an issue an agent proposed. Label it `agent:ready` to build it, or comment
+    and label it `agent:spec` to change it first. Close it if you don't want it.
+  - 🗂️ *weekly review* (Sundays): tap it for the repo's "📍 Roadmap and weekly review" issue: where each roadmap goal
+    stands, what shipped, what's stuck, and the week's proposals. Comment there to steer next week's review.
+  - ⏸️ *daily cap reached*: the repo's agents stop until tomorrow (UTC). See "Limits" below.
 - **Steering:** when you want to watch or change course mid-task, open a cloud session on the repo and run
   `/next-task <n>`. `/validate <pr>` gives you an independent check of any PR.
-- **Weekly:** read the *Weekly agent review* issue, triage `agent:proposed`, skim each project's `PROGRESS.md`.
-- **Usage:** claude.ai → Settings → Usage. If agents starve your daytime work, lower the review budget
-  (`kit_options.review_budget`) or pause the runner (`ao secrets <project> --runner-off`).
+- **Weekly:** the runner grooms each repo on Sundays (13:47 UTC): it proposes up to 2 issues tied to the roadmap and
+  rewrites the "📍 Roadmap and weekly review" issue. With an empty roadmap, its first proposal is a draft roadmap
+  for you to edit and approve. Run it any time: Actions → agent-run → Run workflow, mode `groom`.
+- **Usage:** claude.ai → Settings → Usage. If agents starve your daytime work, lower `max_runs_per_day` or the
+  review budget, or turn the runner off (agent-ops → Actions → project-setup, runner `off`).
+
+## Limits (what stops runaway work)
+
+Every limit is plain code in `scripts/agent/agent-run`, and every one can be changed per project in
+`kit_options`:
+- **Nothing is built without you.** Agents only build issues you approved (`agent:ready`/`agent:now`); grooming and
+  specs only propose. Merging is always yours.
+- **Daily cap:** at most `max_runs_per_day` (default 12) agent runs per repo per UTC day. A whole item is 3 to 5 runs
+  (spec, build, validate, maybe a fix and a second validation). You get one ⏸️ push when it's reached. A run you
+  start by hand from the Actions tab still goes ahead.
+- **Review budget:** no new builds while `review_budget` (default 3) PRs wait for you.
+- **One at a time:** `max_wip` (default 1) item per repo, and one runner per repo.
+- **Retries:** two failed runs or two failed validations and the item goes to you (⛔).
+- **Per run:** `--max-turns` per mode (`max_turns`) and a 75-minute step timeout.
+- **Your plan's usage limit:** when it's hit, the item is paused, not failed, and tried again later.
+- **Off switch:** project-setup with the runner `off`, or `"status": "paused"` for the whole project.
 
 ## Adding a project
 
@@ -137,11 +160,14 @@ back to `"active"` (or delete the line) to resume; the next kit-sync run brings 
 
 ## Per-project kit options
 
-Set `kit_options` on a project in `projects.json`, then run `ao sync <name>` and commit the result in that repo:
+Set `kit_options` on a project in `projects.json` and merge: kit-sync writes them into that repo. Examples:
 ```json
 {"name": "news-aggregator", "kit_options": {"allow_default_push": ["digests/**", "state/**"]}}
 {"name": "montessori", "kit_options": {"session_start": "quiet"}}
+{"name": "dst-syndicate", "kit_options": {"max_runs_per_day": 20, "groom": 3, "review_budget": 2}}
 ```
+Runner options: `max_runs_per_day` (12), `review_budget` (3), `max_wip` (1), `groom` (2 proposals a week; 0 is off),
+`max_turns` (`{"work": 150, ...}`).
 
 ## Changing the kit
 
