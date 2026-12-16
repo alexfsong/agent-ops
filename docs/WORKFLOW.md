@@ -89,11 +89,14 @@ released and tried again later.
 
 ## Setup per repo
 
-1. `claude setup-token` on your Mac (it prints a long-lived token for your subscription).
-2. `ao secrets <project> --claude`, and paste the token. This stores `CLAUDE_CODE_OAUTH_TOKEN` as an Actions
-   secret and sets the repo variable `AGENT_RUNNER=on`. Without that variable, the workflow doesn't even start a
-   runner.
-3. Optional, in `projects.json` → `kit_options`: `review_budget`, `max_wip`, `max_turns`. Then `ao sync`.
+1. Once: put the secrets in agent-ops (Settings → Secrets and variables → Actions): `CLAUDE_CODE_OAUTH_TOKEN`
+   (`claude setup-token`, run once in any terminal), `AGENT_OPS_TOKEN` (a classic token: `repo`, `workflow`,
+   `project`), and `AGENT_NTFY_URL`.
+2. agent-ops → Actions → **project-setup** → Run workflow, with the project's name and runner `on`. It copies the
+   Claude login into the project's secrets and sets the repo variable `AGENT_RUNNER=on`. Without that variable,
+   the workflow doesn't even start a runner.
+3. Optional, in `projects.json` → `kit_options`: `review_budget`, `max_wip`, `max_turns`. When that change
+   merges, kit-sync carries it to the project.
 
 Costs: agent runs draw on your Pro usage, the same as your own sessions. Actions minutes are free on public
 repos; a private repo uses its plan's monthly minutes (about 2,000 on GitHub Free).

@@ -1,0 +1,44 @@
+# agent-ops only (not part of the kit). Run it by hand from the Actions tab (Run workflow) to set up projects
+# from agent-ops' own secrets, with no Mac needed: phone-push secrets, the agent:* labels, and the queue runner
+# on or off (its Claude login is copied in when it goes on). After rotating a token in agent-ops' settings, run it
+# for "all". Needs the agent-ops secrets AGENT_OPS_TOKEN (classic: repo, workflow, project), plus
+# CLAUDE_CODE_OAUTH_TOKEN and AGENT_NTFY_URL / AGENT_NTFY_TOKEN, the values handed out.
+name: project-setup
+on:
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: "Project names from projects.json, space-separated, or all"
+        default: "all"
+      runner:
+        description: "Queue runner"
+        type: choice
+        options: [keep, "on", "off"]
+        default: keep
+permissions:
+  contents: read
+concurrency:
+  group: project-setup
+  cancel-in-progress: false
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up the projects
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_OPS_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          AGENT_NTFY_URL: ${{ secrets.AGENT_NTFY_URL }}
+          AGENT_NTFY_TOKEN: ${{ secrets.AGENT_NTFY_TOKEN }}
+          PROJECTS: ${{ inputs.projects }}
+          RUNNER: ${{ inputs.runner }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "project-setup: add the AGENT_OPS_TOKEN secret to agent-ops first (Settings → Secrets and variables → Actions)"
+            exit 1
+          fi
+          python3 .github/workflows/lib/project_setup.py

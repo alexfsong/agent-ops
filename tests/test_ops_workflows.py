@@ -16,7 +16,7 @@ def load(name):
     return mod
 
 
-board, kit_sync = load("board"), load("kit_sync")
+board, kit_sync, setup = load("board"), load("kit_sync"), load("project_setup")
 
 
 def item(node, state):
@@ -72,9 +72,38 @@ class KitSyncTest(unittest.TestCase):
         self.assertEqual(kit_sync.branch_name("1.3.4", "abcdef1234"), "agent-kit/1.3.4-abcdef1")
 
 
+class ProjectSetupTest(unittest.TestCase):
+    CFG = {"control_repo": "me/ops", "projects": [{"name": "ops", "repo": "me/ops"}, {"name": "a", "repo": "me/a"},
+                                                  {"name": "old", "repo": "me/old", "status": "paused"}]}
+    ENV = {"CLAUDE_CODE_OAUTH_TOKEN": "c", "AGENT_NTFY_URL": "u"}
+
+    def test_runner_on_hands_out_the_claude_login(self):
+        self.assertEqual(setup.plan({"repo": "me/a"}, "me/ops", "on", self.ENV),
+                         {"secrets": ["AGENT_NTFY_URL", "CLAUDE_CODE_OAUTH_TOKEN"], "runner": "on"})
+
+    def test_keep_and_off_never_copy_the_claude_login(self):
+        for runner, want in (("keep", None), ("off", "off")):
+            self.assertEqual(setup.plan({"repo": "me/a"}, "me/ops", runner, self.ENV),
+                             {"secrets": ["AGENT_NTFY_URL"], "runner": want})
+
+    def test_agent_ops_itself_only_gets_the_variable(self):
+        self.assertEqual(setup.plan({"repo": "me/ops"}, "me/ops", "on", self.ENV), {"secrets": [], "runner": "on"})
+
+    def test_no_login_to_hand_out_stops_it(self):
+        with self.assertRaises(SystemExit):
+            setup.plan({"repo": "me/a"}, "me/ops", "on", {"AGENT_NTFY_URL": "u"})
+
+    def test_choosing_projects(self):
+        self.assertEqual([p["name"] for p in setup.choose(self.CFG, "all")], ["ops", "a"])
+        self.assertEqual([p["name"] for p in setup.choose(self.CFG, "")], ["ops", "a"])
+        self.assertEqual([p["name"] for p in setup.choose(self.CFG, "a old")], ["a", "old"])
+        with self.assertRaises(SystemExit):
+            setup.choose(self.CFG, "nope")
+
+
 class WorkflowGuardsTest(unittest.TestCase):
     def test_the_token_never_meets_untrusted_triggers_or_event_text(self):
-        for name in ("agent-board.yml", "kit-sync.yml"):
+        for name in ("agent-board.yml", "kit-sync.yml", "project-setup.yml"):
             t = (WF / name).read_text()
             triggers = t.split("\npermissions:")[0]
             for bad in ("pull_request", "issue_comment", "issues:", "pull_request_target"):
@@ -85,7 +114,7 @@ class WorkflowGuardsTest(unittest.TestCase):
             self.assertEqual(len(re.findall(r"secrets\.AGENT_OPS_TOKEN", t)), 1, name)
 
     def test_inputs_reach_the_script_through_env_only(self):
-        t = (WF / "kit-sync.yml").read_text()
+        t = (WF / "kit-sync.yml").read_text() + (WF / "project-setup.yml").read_text()
         run_blocks = re.findall(r"run: \|\n((?:\s{10}.*\n)+)", t)
         self.assertTrue(run_blocks)
         for block in run_blocks:
@@ -93,7 +122,7 @@ class WorkflowGuardsTest(unittest.TestCase):
 
     def test_the_scripts_are_guardrail_files(self):
         import agentkit as ak
-        for f in ("board.py", "kit_sync.py"):
+        for f in ("board.py", "kit_sync.py", "project_setup.py"):
             self.assertTrue(ak.KIT_PATH_RE.search(f".github/workflows/lib/{f}"))
 
 

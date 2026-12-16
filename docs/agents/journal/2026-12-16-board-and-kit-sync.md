@@ -13,3 +13,6 @@
     `verify` even appears.
 - Their scripts live under `.github/workflows/lib/`, so the existing guard covers them.
 - Kit 1.3.4: the skills now say kit-sync does the sync. Merging this PR is kit-sync's first live run.
+- The owner wants it all in the cloud. Added `project-setup` (run from the Actions tab). It copies agent-ops' secrets
+  into projects, creates the labels and sets `AGENT_RUNNER`. Rewrote the README quick start and RUNBOOK §5 cloud
+  first. Only `claude setup-token` needs a terminal, once.

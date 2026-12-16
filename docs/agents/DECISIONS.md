@@ -9,6 +9,12 @@ Why things are the way they are. Newest first. One entry per decision: date, dec
   claude.ai worker routines are now unused: delete them by hand. Projects on an older kit keep their old dispatch
   until `ao sync`.
 
+- 2026-12-16 · **Cloud first: nothing needs the Mac.** The owner wants agent-ops to run in the cloud. Secrets live
+  once in agent-ops, set from any browser. The `project-setup` workflow copies them into the projects and turns
+  each runner on or off; `kit-sync` replaces `ao sync`; and the board, cloud sessions and the GitHub app replace
+  `ao queue` and `ao cockpit`. The one step left on a computer is `claude setup-token`, run once. `ao` stays as an
+  optional client. Alternative: keep `ao secrets` on the Mac. Cloud sessions can't write secrets (the proxy blocks
+  it), so that would tie every runner change to the Mac.
 - 2026-12-16 · **Kit changes fan out by themselves, and a GitHub Project shows every agent item.** The owner asked
   for kit updates to stop being a bottleneck ("they should just auto approve") and for one place to find and
   merge work.

@@ -11,7 +11,7 @@
   "Agent" column from its labels, every ~20 minutes.
 - **Kit sync:** the `kit-sync` workflow fans out a merged kit change. It opens a sync PR in every active project and in
   agent-ops itself, and merges each one once that repo's `verify` passes. Both need `AGENT_OPS_TOKEN`
-  (`ao secrets agent-ops --ops-token`).
+  (set in agent-ops' settings). `project-setup` hands the secrets out to projects. Nothing needs the Mac.
 - Steering: a cloud session on the repo with `/next-task <n>`.
 - Retired: Grafana/OTel, the Docker runner, `ao loop/telemetry/dashboard/board`, the snapshot dashboard, the worker
   routines and their dispatch.
@@ -66,11 +66,12 @@ First build and validation (2026-12-11, #4 → PR #6):
 - agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 
 ## Next up
-- You: create the classic token and run `ao secrets agent-ops --ops-token`. Then, in the "Agents" project, pick
-  Board layout grouped by "Agent" (views can't be set by API).
+- You, in agent-ops → Settings → Secrets and variables → Actions: add `AGENT_OPS_TOKEN` (classic: `repo`,
+  `workflow`, `project`). Then, in the "Agents" project, pick Board layout grouped by "Agent" (views can't be set by
+  API).
 - Merging this PR (kit 1.3.4) is kit-sync's first live run. Check that it merges in the three projects and in
   agent-ops itself.
-- Turn the runner on per project when you want agents there: `ao secrets <p> --claude`.
+- Turn the runner on per project when you want agents there: agent-ops → Actions → project-setup (runner `on`).
 - Delete by hand: the claude.ai worker routines and the `AGENT_ROUTINE_*` secrets in each repo.
 - First run checks 1 (hooks) and 7 (usage-limit stop) are still open; watch the next runs.
 

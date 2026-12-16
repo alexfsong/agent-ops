@@ -40,16 +40,24 @@ Optional, on whichever environment you use:
 
 Pushes don't need anything here: they come from GitHub Actions, not from the cloud sessions.
 
-### 5. The queue runner (GitHub Actions)
-Queue work runs on GitHub's runners with your Claude login. The rules it follows are in
-[WORKFLOW.md](WORKFLOW.md). For each project:
-1. On the Mac, run `claude setup-token` once. It prints a long-lived token for your subscription.
-2. Run `ao secrets <project> --claude` and paste the token. This stores the `CLAUDE_CODE_OAUTH_TOKEN` secret,
-   creates the labels and sets the repo variable `AGENT_RUNNER=on`. `ao secrets --check` shows which projects have
-   the runner on. `ao secrets <project> --runner-off` pauses it.
-3. Install the Claude GitHub App on the repo if it isn't installed yet (step 1.4). The runner signs in as that app,
-   so its pushes and PRs trigger CI like yours do.
-4. Turn on branch protection for `main`: require a PR and the `agent-verify` check.
+### 5. The queue runner, the board and kit sync (all on GitHub Actions)
+Everything runs on GitHub's runners. Secrets live once, in agent-ops, and you set them from any browser: agent-ops →
+Settings → Secrets and variables → Actions → New repository secret.
+- `CLAUDE_CODE_OAUTH_TOKEN`: the runners' Claude login. `claude setup-token` prints it. Run that once in any
+  terminal with Claude Code; it's the only step that needs a computer.
+- `AGENT_OPS_TOKEN`: a classic GitHub token with the `repo`, `workflow` and `project` scopes
+  (github.com/settings/tokens/new). Give it an expiry. The `agent-board`, `kit-sync` and `project-setup` workflows
+  use it.
+- `AGENT_NTFY_URL`, and `AGENT_NTFY_TOKEN` if your topic has one: your ntfy topic, for phone pushes.
+
+Then, for each project: agent-ops → Actions → **project-setup** → Run workflow, with the project's name and runner
+`on`. It copies the secrets into the project, creates the labels and sets `AGENT_RUNNER=on`. Use runner `off` to
+pause it. After rotating a token in agent-ops, run it once for `all`. Also:
+- Install the Claude GitHub App on the repo if it isn't installed yet (step 1.4). The runner signs in as that app,
+  so its pushes and PRs trigger CI like yours do.
+- Turn on branch protection for `main`: require a PR and the `agent-verify` check.
+
+On a Mac with `ao`, `ao secrets <project> --claude` and `--runner-off` do the same as project-setup.
 
 To see a run, open the repo's Actions tab → *agent-run*. Each run does one thing: write a spec, build an item, fix a
 PR or validate one. Its summary line says what it picked, and why.

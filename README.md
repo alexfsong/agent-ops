@@ -52,17 +52,21 @@ flowchart LR
 | PRs, approvals | GitHub app · `ao links` searches | GitHub · `ao dispatch` |
 | Usage | claude.ai → Settings → Usage | same |
 
-## Quick start (Mac, any RAM)
+## Quick start (cloud first: no Mac needed after one command)
 
-1. Run `ops/mac/setup.sh`. It installs the CLI tools, signs in to GitHub, puts `ao` on your PATH and clones
-   your projects. It also creates a private ntfy topic and stores it as each repo's `AGENT_NTFY_URL` secret.
-   Nothing runs on the Mac afterwards. Every step asks first, and re-running it is safe.
-2. Phone: install the **Claude** app, the **GitHub** app and **ntfy** (subscribe to the topic `setup.sh` printed).
-3. Merge each project's `claude/agent-kit-*` branch. The kit adds the hooks, skills, queue client, CI check,
-   the agent-events workflow and the memory files.
-4. Optional: set up the weekly review routine. `ao routines` prints the sheet (about 2 minutes).
-5. File work, then start it: `ao new dst-syndicate "Add a leaderboard task" --ready`, or label any issue
-   `agent:ready` from the GitHub app. Then `ao fleet --run`, or `/fleet run` in a session on agent-ops.
+1. Secrets, once, in agent-ops → Settings → Secrets and variables → Actions: `CLAUDE_CODE_OAUTH_TOKEN` (from
+   `claude setup-token`, the one command that needs a computer), `AGENT_OPS_TOKEN` (a classic token: `repo`,
+   `workflow`, `project`) and `AGENT_NTFY_URL` (your ntfy topic).
+2. Turn projects on: agent-ops → Actions → **project-setup** → Run workflow (project name, runner `on`).
+3. Phone: install the **Claude** app, the **GitHub** app and **ntfy**.
+4. Work from anywhere:
+   - file an issue and label it `agent:spec`, then approve the spec with `agent:ready`;
+   - watch the **Agents** project;
+   - merge PRs that land in 👀 Review & merge;
+   - steer in a cloud session (`/next-task <n>`, `/fleet`).
+   Kit changes roll out by themselves (`kit-sync`).
+
+`ops/mac/setup.sh` and the `ao` CLI still work on a Mac, but nothing needs them.
 
 Details are in [docs/RUNBOOK.md](docs/RUNBOOK.md). Where this is heading (a pinned board issue, stuck-agent
 detection, retry/park labels, priorities): [docs/agents/ROADMAP.md](docs/agents/ROADMAP.md).
