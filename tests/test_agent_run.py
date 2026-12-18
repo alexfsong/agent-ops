@@ -331,6 +331,24 @@ class AfterTest(unittest.TestCase):
         gh._comments[4] = [{"body": ak.SPEC_TAG + "\n…", "created_at": "2026-12-09T01:00:00Z"}]
         self.assertEqual(ar.after(gh, self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="success")), ["spec posted"])
 
+    def test_a_question_on_a_pr_is_pushed_by_the_runner(self):
+        """agent-events only hears issue labels, so the runner pushes when a fix run asks on a PR; on an issue it doesn't."""
+        pushed = []
+        orig_push, orig_trail = ar.push, ar.ak.agent_trail
+        ar.push = lambda *a: pushed.append(a)
+        ar.ak.agent_trail = lambda repo, n, body="": {"question": "Keep the old import path?"}
+        try:
+            gh = FakeGitHub([raw(7, ["agent:blocked"], kind="pr")])
+            self.assertEqual(ar.after(gh, self.env(MODE="fix", NUMBER="7", AGENT_OUTCOME="success")), ["handed back to a person"])
+            gh = FakeGitHub([raw(3, ["agent:blocked"])])
+            ar.after(gh, self.env(MODE="work", NUMBER="3", AGENT_OUTCOME="success"))
+        finally:
+            ar.push, ar.ak.agent_trail = orig_push, orig_trail
+        self.assertEqual(len(pushed), 1)
+        self.assertIn("PR #7", pushed[0][0])
+        self.assertIn("Keep the old import path?", pushed[0][1])
+        self.assertEqual(pushed[0][3], "high")
+
     def test_a_spec_that_fails_twice_goes_back_to_the_spec_writer(self):
         gh = FakeGitHub([raw(4, ["agent:spec"])])
         e = self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="failure")
@@ -359,11 +377,13 @@ class GroomTest(unittest.TestCase):
         self.assertIn("--permission-mode auto", out["claude_args"])
         self.assertIn("--max-turns 40", out["claude_args"])
 
-    def test_kit_option_sets_how_many_and_zero_turns_it_off(self):
+    def test_kit_option_sets_how_many_zero_is_review_only_and_off_is_off(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / ".claude").mkdir()
-            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 0}}))
+            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": "off"}}))
             self.assertEqual(ar.groom_plan(ar.options(d))["mode"], "none")
+            (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 0}}))
+            self.assertEqual(ar.groom_plan(ar.options(d))["prompt"], "/groom 0")  # the review issue, no proposals
             (Path(d) / ".claude" / "agent-kit.json").write_text(json.dumps({"options": {"groom": 4}}))
             self.assertEqual(ar.groom_plan(ar.options(d))["prompt"], "/groom 4")
         self.assertEqual(ar.options("/nonexistent")["groom"], ar.GROOM)

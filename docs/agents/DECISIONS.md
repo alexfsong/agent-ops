@@ -2,6 +2,15 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-18 · **PR pushes come from the runner; agent-events stops listening to PR labels (kit 1.3.6).** The
+  `pull_request_target` trigger never started on GitHub: 6 runs, all `startup_failure`, in agent-ops and
+  montessori, whether claude[bot] or the owner added the label. The API doesn't say why. The pushes it was
+  meant to carry are covered elsewhere: the runner already pushes 👀 ready for review (its own labels use
+  GITHUB_TOKEN, which never triggers workflows), and now also ⛔ needs you when a fix run asks a question on a PR.
+  🏗️ started on a PR was silent anyway. In a steering session the owner is there, so nothing is lost.
+  Alternative: `pull_request` labels, which do start, but they run the PR branch's copy of the workflow with
+  the ntfy secret.
+
 - 2026-12-16 · **Weekly grooming on the runner, a visible roadmap, and a daily cap (kit 1.3.5).** The owner wants a
   push whenever something needs their approval, to see the roadmap during grooming (they don't remember what's in
   it), and a guard against runaway work. So: `agent:proposed` pushes at normal priority with what to do; on

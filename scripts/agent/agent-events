@@ -4,11 +4,11 @@
 
 From the GitHub event ($GITHUB_EVENT_NAME, $GITHUB_EVENT_PATH) it
 - pushes to your phone through ntfy (secret AGENT_NTFY_URL, optional AGENT_NTFY_TOKEN):
-    issue or PR labeled agent:blocked   ⛔ needs your answer (high), with the question and a button to the agent's session
-    PR labeled agent:review             👀 PR ready for review
+    issue labeled agent:blocked         ⛔ needs your answer (high), with the question and a button to the agent's session
     agent-verify failed on claude/*     ❌ CI failing on an agent branch (high)
     issue labeled agent:proposed        📝 needs your approval: a spec, or an issue an agent proposed
-    labeled agent:wip                   🏗️ an agent started (silent)
+    issue labeled agent:wip             🏗️ an agent started (silent)
+PR pushes (👀 ready for review, ⛔ needs you on a PR) come from the runner, scripts/agent/agent-run.
 Labeling an issue agent:now or a PR agent:fix starts the Actions runner (agent-run), not this script.
 A missing secret switches the pushes off. Set them with `ao secrets` (agent-ops). Managed by agent-ops: `ao sync` overwrites it.
 

@@ -62,7 +62,7 @@ On every wake-up (a label, the schedule, or the end of a run), the runner picks 
 Two more rules sit on top:
 - **Weekly grooming:** on Sundays (13:47 UTC) the run grooms instead: `/groom 2` proposes up to 2 issues tied to the
   roadmap (`agent:proposed`) and rewrites the repo's "📍 Roadmap and weekly review" issue. Kit option `groom`
-  sets the number; 0 turns it off. Mode `groom` runs it by hand.
+  sets the number; 0 writes only the review issue, `"off"` skips the run. Mode `groom` runs it by hand.
 - **Daily cap:** after `max_runs_per_day` (default 12) agent runs in a repo today (UTC), nothing more runs until
   tomorrow, except a run you start by hand. One push says so.
 

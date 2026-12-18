@@ -283,7 +283,10 @@ class KitInstallTest(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(tmp)], check=True)
         ao.install(tmp, "generic", "demo")
         wf = (tmp / ".github" / "workflows" / "agent-events.yml").read_text()
-        self.assertIn("pull_request_target", wf)
+        triggers = wf.split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertNotIn("pull_request_target", triggers)  # never started on GitHub; PR pushes come from agent-run
+        self.assertIn("issues:", wf)
+        self.assertIn("workflow_run:", wf)
         self.assertNotIn("${{ github.event", wf.split("steps:")[1].replace("${{ github.event.repository.default_branch }}", ""))
         self.assertTrue(os.access(tmp / "scripts" / "agent" / "agent-events", os.X_OK))
 

@@ -17,7 +17,7 @@ The daily cap: once MAX_RUNS_PER_DAY agent runs have happened in this repo today
 tomorrow, except a run you start by hand from the Actions tab. A push tells you when the cap is reached.
 Kit options (projects.json -> .claude/agent-kit.json): review_budget, max_wip, max_turns ({"work": 120, ...}),
 max_runs_per_day,
-groom (proposals per weekly run, default 2; 0 turns weekly grooming off).
+groom (proposals per weekly run, default 2; 0 writes only the review issue; "off" skips the run).
 Managed by agent-ops (`ao sync` overwrites it). Python 3.9+, standard library only.
 """
 from __future__ import annotations
@@ -132,7 +132,7 @@ def options(root) -> dict:
     if isinstance(o.get("max_turns"), dict):
         turns.update({k: int(v) for k, v in o["max_turns"].items() if k in turns})
     return {"review_budget": int(o.get("review_budget", REVIEW_BUDGET)), "max_wip": int(o.get("max_wip", MAX_WIP)),
-            "max_turns": turns, "groom": int(o.get("groom", GROOM)),
+            "max_turns": turns, "groom": -1 if str(o.get("groom", "")).lower() == "off" else int(o.get("groom", GROOM)),
             "max_runs_per_day": int(o.get("max_runs_per_day", MAX_RUNS_PER_DAY))}
 
 
@@ -236,11 +236,13 @@ def decide(gh: GitHub, opts: dict, explicit_number: int | None = None, explicit_
 
 
 def groom_plan(opts: dict) -> dict:
-    """The weekly grooming run: /groom proposes up to opts["groom"] issues. It only files agent:proposed issues."""
+    """The weekly grooming run: /groom proposes up to opts["groom"] issues (agent:proposed only) and rewrites the
+    review issue. 0 means the review issue alone; -1 ("off") means no run."""
     n = opts.get("groom", GROOM)
-    if n <= 0:
-        return {"mode": "none", "number": "", "ref": "", "reason": "weekly grooming is off (kit option groom: 0)"}
-    return {"mode": "groom", "number": "", "ref": "", "reason": f"weekly grooming: up to {n} proposals",
+    if n < 0:
+        return {"mode": "none", "number": "", "ref": "", "reason": "weekly grooming is off (kit option groom: off)"}
+    return {"mode": "groom", "number": "", "ref": "",
+            "reason": f"weekly grooming: up to {n} proposals" if n else "weekly review only (kit option groom: 0)",
             "prompt": f"/groom {n}",
             "claude_args": f"--permission-mode auto --max-turns {opts['max_turns'].get('groom', MAX_TURNS['groom'])}"}
 
@@ -411,6 +413,14 @@ def after(gh: GitHub, env: dict) -> list[str]:
     if mode in ("work", "fix"):
         if "agent:blocked" in now_labels or "agent:proposed" in now_labels:
             did.append("handed back to a person")
+            if mode == "fix" and "agent:blocked" in now_labels:  # a PR: agent-events only hears issue labels
+                question = ""
+                try:
+                    question = ak.agent_trail(gh.repo, n, raw.get("body") or "").get("question") or ""
+                except ak.GitHubError:
+                    pass
+                push(f"⛔ needs your answer: PR #{n}", f"{raw.get('title', '')}\n\n{question[:900]}".strip(), url, "high",
+                     "no_entry")
             gh.dispatch(ref, "", "auto")
             return did
         if mode == "fix":  # n is the PR itself
