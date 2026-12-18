@@ -331,6 +331,24 @@ class AfterTest(unittest.TestCase):
         gh._comments[4] = [{"body": ak.SPEC_TAG + "\n…", "created_at": "2026-12-09T01:00:00Z"}]
         self.assertEqual(ar.after(gh, self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="success")), ["spec posted"])
 
+    def test_a_question_on_a_pr_is_pushed_by_the_runner(self):
+        """agent-events only hears issue labels, so the runner pushes when a fix run asks on a PR; on an issue it doesn't."""
+        pushed = []
+        orig_push, orig_trail = ar.push, ar.ak.agent_trail
+        ar.push = lambda *a: pushed.append(a)
+        ar.ak.agent_trail = lambda repo, n, body="": {"question": "Keep the old import path?"}
+        try:
+            gh = FakeGitHub([raw(7, ["agent:blocked"], kind="pr")])
+            self.assertEqual(ar.after(gh, self.env(MODE="fix", NUMBER="7", AGENT_OUTCOME="success")), ["handed back to a person"])
+            gh = FakeGitHub([raw(3, ["agent:blocked"])])
+            ar.after(gh, self.env(MODE="work", NUMBER="3", AGENT_OUTCOME="success"))
+        finally:
+            ar.push, ar.ak.agent_trail = orig_push, orig_trail
+        self.assertEqual(len(pushed), 1)
+        self.assertIn("PR #7", pushed[0][0])
+        self.assertIn("Keep the old import path?", pushed[0][1])
+        self.assertEqual(pushed[0][3], "high")
+
     def test_a_spec_that_fails_twice_goes_back_to_the_spec_writer(self):
         gh = FakeGitHub([raw(4, ["agent:spec"])])
         e = self.env(MODE="spec", NUMBER="4", AGENT_OUTCOME="failure")

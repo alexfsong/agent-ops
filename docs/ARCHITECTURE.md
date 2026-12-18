@@ -95,8 +95,9 @@ flowchart LR
 - **The trail on each item:** `gh-agent` signs every comment with the session's link. `agentkit.agent_trail` reads the
   newest link and the open question back. `ao cockpit` (and `--json`) shows them, so you can go from an issue to
   the session that's working on it.
-- **Pushes:** `.github/workflows/agent-events.yml` runs on `issues`/`pull_request_target` label events and on
-  failed `agent-verify` runs for `claude/*` branches. A job runs only for the labels that matter; skipped jobs
+- **Pushes:** `.github/workflows/agent-events.yml` runs on `issues` label events and on failed `agent-verify`
+  runs for `claude/*` branches. Pushes about PRs (ready for review, needs you on a PR) come from `agent-run`'s
+  hand-off step: GitHub never started the workflow on `pull_request_target`. A job runs only for the labels that matter; skipped jobs
   cost no Actions minutes. It sends ntfy pushes with buttons to the session and the issue or PR. For blocked
   items, the push includes the question.
 - **Start from the phone:** labeling an issue `agent:now` (or a PR `agent:fix`) starts the Actions runner, not this

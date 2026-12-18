@@ -413,6 +413,14 @@ def after(gh: GitHub, env: dict) -> list[str]:
     if mode in ("work", "fix"):
         if "agent:blocked" in now_labels or "agent:proposed" in now_labels:
             did.append("handed back to a person")
+            if mode == "fix" and "agent:blocked" in now_labels:  # a PR: agent-events only hears issue labels
+                question = ""
+                try:
+                    question = ak.agent_trail(gh.repo, n, raw.get("body") or "").get("question") or ""
+                except ak.GitHubError:
+                    pass
+                push(f"⛔ needs your answer: PR #{n}", f"{raw.get('title', '')}\n\n{question[:900]}".strip(), url, "high",
+                     "no_entry")
             gh.dispatch(ref, "", "auto")
             return did
         if mode == "fix":  # n is the PR itself

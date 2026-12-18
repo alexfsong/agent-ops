@@ -3,12 +3,13 @@
 # Secrets (each optional; set them with `ao secrets` in agent-ops):
 #   AGENT_NTFY_URL (+ AGENT_NTFY_TOKEN)             pushes: needs you, needs your approval, PR ready, CI failing, started
 # agent:now / agent:fix start the Actions runner (agent-run.yml), not this workflow.
+# Issue labels and CI results only. Pushes about PRs (ready for review, needs you on a PR) come from the runner
+# itself: GitHub never started this workflow on pull_request_target (startup_failure in every repo, whoever added
+# the label), and labels the runner adds with GITHUB_TOKEN don't trigger workflows anyway.
 # The script always comes from the default branch, never from a PR, and no event text reaches a shell.
 name: agent-events
 on:
   issues:
-    types: [labeled]
-  pull_request_target:  # runs this file as it is on the default branch, so a PR can't change what gets the secrets
     types: [labeled]
   workflow_run:
     workflows: [agent-verify]
@@ -22,7 +23,6 @@ jobs:
     # Only the events that do something start a runner (a skipped job costs no minutes).
     if: >-
       (github.event_name == 'issues' && contains(fromJSON('["agent:blocked","agent:proposed","agent:wip"]'), github.event.label.name))
-      || (github.event_name == 'pull_request_target' && contains(fromJSON('["agent:review","agent:blocked","agent:wip"]'), github.event.label.name))
       || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure' && startsWith(github.event.workflow_run.head_branch, 'claude/'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
