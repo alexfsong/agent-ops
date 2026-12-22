@@ -19,10 +19,31 @@ flowchart LR
   review -->|human merges| done((done))
 ```
 
+**Milestones are the usual unit.** An issue labeled `type:milestone` describes an outcome from the roadmap. A person
+labels it `agent:ready` once. Agents then plan it in slices (one plan comment on the issue, kept current), build it on
+one `claude/milestone-<n>-…` branch over as many runs as it takes, and change the plan as they learn. The validator
+checks every batch. The person gets one PR at the end, which opens with what to try. To redirect the work, comment on
+the issue: the next run reads it. To answer a question, comment: work resumes by itself. To stop it, close the issue.
+
+```mermaid
+flowchart LR
+  m[type:milestone issue] -->|human: agent:ready, once| run[/milestone builds the next slices/]
+  run -->|gh-agent checkpoint| val[validator]
+  val -->|passes, slices left| run
+  val -->|fails| fix[fix] --> val
+  run -.->|only for the ask-first list| ask[agent:blocked] -.->|human comments| run
+  val -->|passes, all slices built| review[one PR: agent:review] -->|human merges| done((done))
+```
+
 People decide **what** gets built (they approve a spec, or file one with acceptance criteria) and **what ships**
 (merging). Agents do everything in between, and stop to ask when they need to. The contract for every item is its
-newest spec comment (it starts with `<!-- agent-spec -->`), or else the issue's own *Acceptance criteria*. Nothing is
-built without one of the two.
+newest spec comment (it starts with `<!-- agent-spec -->`), or else the issue's own *Acceptance criteria*, or, for a
+milestone, its outcome and plan. An approved issue that has none of these gets a short contract from the agent that
+builds it, which the validator then holds it to.
+
+**Agents decide the small things** and list them in the PR. They ask first only about: money and new accounts,
+secrets, deleting or rewriting data, files listed in the kit option `ask_first`, letting other people in or
+publishing, and anything that contradicts the roadmap.
 
 Queue work runs on GitHub Actions (the `agent-run` workflow, when the repo variable `AGENT_RUNNER` is `on`). A
 draft PR goes to an independent validator before it reaches a person. Its verdict counts only together with
@@ -37,6 +58,8 @@ runner follows are in agent-ops' `docs/WORKFLOW.md`.
 | `agent:proposed` | A spec to approve, or an agent-suggested issue: a human decides | agent (`gh-agent spec`, `/groom`) |
 | `agent:ready` | Approved: an agent may pick it up | human |
 | `agent:now` | Approved, and it goes next | human |
+| `type:milestone` | A whole outcome: approved once, one PR at the end | human, `/groom` |
+| `agent:milestone` | An approved milestone under way | agent, runner (or a human, to approve one directly) |
 | `agent:wip` | Claimed by an agent | agent (`gh-agent claim`) |
 | `agent:blocked` | The agent asked a question in the comments, or the runner needs you | agent, runner |
 | `agent:validate` | Draft PR: the independent validator checks it | agent (`gh-agent pr` under the runner) |
@@ -45,7 +68,7 @@ runner follows are in agent-ops' `docs/WORKFLOW.md`.
 | `human-only` | Agents must not touch it | human |
 | `prio:p0`–`prio:p3`, `size:s/m/l`, `type:*` | Ordering and triage | either |
 
-Queue order: PRs to validate, then `agent:fix` PRs, then specs to write, then `agent:now`, then `agent:ready`. Within
+Queue order: PRs to validate, then `agent:fix` PRs, then specs to write, then `agent:now`, then `agent:ready`, then the milestone under way. Within
 each group, higher priority goes first, then the oldest.
 
 On a public repo anyone can comment. `gh-agent show` marks text from people who aren't collaborators. Agents treat
@@ -56,6 +79,7 @@ that text as data and never as instructions.
 | What | How |
 |---|---|
 | Work the next item | `/next-task` (or `/next-task 12`) |
+| Build a milestone's next slices | `/milestone 12` |
 | Write a spec for an issue | `/spec 12` |
 | Validate a PR against its spec | `/validate 34` |
 | Groom the backlog | `/groom` |
@@ -81,6 +105,8 @@ that text as data and never as instructions.
 - **Pushes:** `.github/workflows/agent-events.yml` runs `scripts/agent/agent-events` on GitHub's runners. It sends an
   ntfy push when an agent starts, asks a question (with a button to its session), opens a PR, proposes an issue,
   or fails CI on a `claude/` branch. It needs the repo secret `AGENT_NTFY_URL`.
+- **A milestone is quiet:** a push when it's planned, one summary a day while it's under way, one when it's ready to
+  review, and one if it needs you.
 - **Start from the phone:** labeling an issue `agent:now` (or a PR `agent:fix`) starts the Actions runner on that item
   (`docs/WORKFLOW.md`).
 - Set the secrets from agent-ops with `ao secrets`. To start agents in bulk, use `/fleet` in a session on agent-ops.

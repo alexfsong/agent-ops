@@ -1,12 +1,47 @@
 # The agent workflow
 
-How work moves from an idea to a merged PR. It's built on three industry practices:
+How work moves from an idea to a merged PR. You approve **outcomes** and review **finished work**; agents run
+everything in between. It's built on these practices:
 
-- **Spec before code.** An agent writes a spec. You approve the spec, not a vague issue.
+- **Approve a milestone, not its tasks.** You approve one milestone from the roadmap and review one PR at the end.
+- **A contract before code.** Agents write down what they'll build and how it will be checked, then build it.
 - **A separate validator.** A fresh agent checks the work against the spec. The agent that wrote the code never
   marks its own work done.
 - **Decisions in plain code.** A script decides what runs next, enforces the limits and promotes a PR. No model is
   involved in those decisions.
+
+## Milestones: approve once, review once
+
+```mermaid
+flowchart TD
+  you1{you label the milestone agent:ready} --> run[milestone run: plans, then builds the next slices on one branch]
+  run -->|gh-agent checkpoint| val[validate run: a fresh agent checks the new slices]
+  val -->|pass, slices left| run
+  val -->|fail| fix[fix run] --> val
+  val -->|pass, every slice built| review[one PR, ready for review: 🏁 push]
+  run -.->|a question that stops it| ask[⛔ push] -.->|you comment| run
+  review -->|you merge| done([done])
+  review -->|you comment, then agent:fix| fix
+```
+
+- **The issue** is labeled `type:milestone`, and says what you'll be able to do and when it's done. `/groom` proposes
+  the next one from the roadmap, or you write it. `agent:ready` starts it.
+- **The plan** is one comment on the issue. Agents write it in the first run and then start building; you don't
+  approve it. They split, merge, reorder, add and drop slices as they learn, and note why. Comment on the issue to
+  change anything: the next run reads it first.
+- **Effort follows risk.** Small safe slices are batched. Sign-in, stored data, migrations and anything hard to undo get a design
+  first, go to the validator alone, and are attacked harder there.
+- **Small decisions are theirs.** They're listed in the PR, with how to undo each.
+- **They ask first about:** money and new accounts, secrets, deleting or rewriting data, files in `ask_first`,
+  letting people in or publishing, and contradicting the roadmap. If other slices don't depend on the answer, work goes on (❓);
+  otherwise it stops (⛔). A comment is an answer: no label needed.
+- **The PR** opens with *Try this*, *Before you merge*, *Decisions I made* and *Riskiest parts*. It stays a draft
+  until every slice is built and has passed.
+- **Pushes:** 🗺️ planned, ☀️ one summary a day while it's under way (14:12 UTC), ❓/⛔ questions, 🏁 ready to review.
+- **To stop one,** close its issue. To take over, open a session on the repo and type `/milestone <n>`.
+
+What stops a milestone that goes wrong: two failed runs, three failed validations in a row, or 25 checks since you last
+looked. Each one ends in a question to you. Nothing reaches `main` without your merge.
 
 ## Two ways to run an agent
 
@@ -20,7 +55,9 @@ How work moves from an idea to a merged PR. It's built on three industry practic
 Both claim the item (`agent:wip`) before working on it, so they never collide. To steer an item the queue has
 picked, open a session and use `/next-task <n>`: the skill resumes the item's branch.
 
-## Lifecycle
+## Single issues
+
+For bugs and one-off ideas.
 
 ```mermaid
 flowchart TD
@@ -38,14 +75,17 @@ flowchart TD
 ```
 
 An issue filed with the *Agent task* form already has acceptance criteria, so it can go straight to
-`agent:ready`. Anything else gets a spec first. The runner enforces this: it specs an issue that has neither
-acceptance criteria nor an approved spec instead of building it.
+`agent:ready`. So can a plain idea: `agent:ready` on an issue without criteria means "you work out the details". The
+agent posts a short contract and builds it in the same run, and the validator holds it to that. Use `agent:spec` when
+you want to read the spec before anything is built. An issue that turns out to be big becomes a milestone under the
+same approval.
 
 ## Who decides what
 
 | Decision | Who |
 |---|---|
-| What gets built, and the spec it's built to | you: `agent:spec`, then `agent:ready` or `agent:now` |
+| What gets built | you: `agent:ready` or `agent:now` on a milestone or an issue |
+| Slices, order, size, design, wording and other small choices | agents, listed in the plan and the PR |
 | Priority | you: `prio:p0`–`p3`. `agent:now` jumps the queue |
 | What runs next, retries, the review budget, when a PR goes to you | `scripts/agent/agent-run` (plain code, tested) |
 | The spec, the code, the evidence for each criterion | agents |
@@ -57,17 +97,19 @@ On every wake-up (a label, the schedule, or the end of a run), the runner picks 
 1. validate a draft PR (`agent:validate`);
 2. fix a PR (`agent:fix`);
 3. write a spec (`agent:spec`);
-4. build the top queue item (`agent:now`, then `agent:ready`, by priority, project weight and age).
+4. build the top queue item (`agent:now`, then `agent:ready`, by priority, project weight and age);
+5. carry on with the milestone under way.
 
 Two more rules sit on top:
 - **Weekly grooming:** on Sundays (13:47 UTC) the run grooms instead: `/groom 2` proposes up to 2 issues tied to the
   roadmap (`agent:proposed`) and rewrites the repo's "📍 Roadmap and weekly review" issue. Kit option `groom`
   sets the number; 0 writes only the review issue, `"off"` skips the run. Mode `groom` runs it by hand.
-- **Daily cap:** after `max_runs_per_day` (default 12) agent runs in a repo today (UTC), nothing more runs until
+- **Daily cap:** after `max_runs_per_day` (default 30) agent runs in a repo today (UTC), nothing more runs until
   tomorrow, except a run you start by hand. One push says so.
 
-It starts new work (step 4) only while:
-- fewer PRs than the **review budget** (default 3) wait for you;
+It starts new work (steps 4 and 5) only while:
+- fewer PRs than the **review budget** (default 3) wait for you (milestones carry on regardless: they add one PR, at
+  the end);
 - nothing else is `agent:wip` in this repo (a steering session counts);
 - the item hasn't failed twice since you last approved it.
 
@@ -89,7 +131,7 @@ released and tried again later.
   - the Claude login is passed only to the agent step.
 - **Untrusted text:** on a public repo anyone can open an issue or comment. `gh-agent show` marks text from
   people who aren't collaborators, and the skills treat it as data, never as instructions. Nothing is built
-  until you approve a spec.
+  until you approve its issue. The runner ignores plans, answers and questions from anyone else.
 - **The validator** can't edit files. Its verdict counts only together with `scripts/verify`, which the workflow
   runs itself: a failing verify fails the PR whatever the verdict says.
 - **Merging** is always yours. Turn on branch protection for `main` (require a PR and the `agent-verify` check).
@@ -102,7 +144,7 @@ released and tried again later.
 2. agent-ops → Actions → **project-setup** → Run workflow, with the project's name and runner `on`. It copies the
    Claude login into the project's secrets and sets the repo variable `AGENT_RUNNER=on`. Without that variable,
    the workflow doesn't even start a runner.
-3. Optional, in `projects.json` → `kit_options`: `review_budget`, `max_wip`, `max_turns`. When that change
+3. Optional, in `projects.json` → `kit_options`: `review_budget`, `max_wip`, `max_turns`, `ask_first`. When that change
    merges, kit-sync carries it to the project.
 
 Costs: agent runs draw on your Pro usage, the same as your own sessions. Actions minutes are free on public

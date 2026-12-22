@@ -70,7 +70,8 @@ Approved items are picked up by that repo's runner (when it's on), or `run <proj
 
 ## answer <project>#<n> <text>
 
-The agent on that item asked something (`agent:blocked`).
+The agent on that item asked something (`agent:blocked`). On a milestone (`type:milestone` or `agent:milestone`),
+post their words on the issue as a plain comment (step 2's first command) and stop: the runner resumes by itself.
 1. Find its session: the item's `session_id` from `cockpit --json`. If `get_session` shows it is still there
    (not archived), use `send_message`: "The user's answer to your question on #<n>: <their words, verbatim>.
    Record it on the issue, re-claim with `scripts/agent/gh-agent claim <n> --force`, and continue."

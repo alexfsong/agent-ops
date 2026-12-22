@@ -1,5 +1,14 @@
 # Progress
 
+## Milestones (2026-12-22, kit 1.4.0)
+- One approval per roadmap milestone and one PR at the end. The runner's new mode is `milestone`, with the `/milestone`
+  skill, and `gh-agent plan`, `checkpoint` and `ask`. How it works: `docs/WORKFLOW.md`.
+- **First trial:** montessori #14, the web app. Watch for: a checkpoint reaches the validator and the next run starts by
+  itself; the plan comment is edited in place (claude[bot] can edit only its own comments; otherwise the newest plan
+  counts); a comment on a blocked milestone wakes the runner; the ☀️ summary arrives at about 14:12 UTC.
+- **Not known yet:** whether the Claude App may push a merge of `main` that carries workflow changes (GitHub may
+  want its `workflows` permission). If not, merge `main` into the milestone branch from a session.
+
 ## State (2026-12-16)
 - **Spec-driven agents on GitHub Actions**, kit 1.3.4 in every project (design in `docs/WORKFLOW.md`). `agent:spec` →
   `/spec` posts a spec → a person approves (`agent:ready`/`agent:now`) → `/next-task` builds a draft PR

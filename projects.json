@@ -51,7 +51,11 @@
       "stack": "generic",
       "weight": 1,
       "kit_options": {
-        "session_start": "quiet"
+        "session_start": "quiet",
+        "ask_first": [
+          ".claude/skills/montessori",
+          "upstream"
+        ]
       },
       "notes": "Socratic tutor skill + progress page artifact. Mostly used for lessons, so the session start stays quiet. No worker schedule: agents only take issues you file."
     }

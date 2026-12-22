@@ -2,6 +2,23 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-22 · **You approve milestones, not tasks (kit 1.4.0).** The owner: "I'm getting too interrupted with random
+  slices and tiny implementation details for approval." The numbers agreed: montessori's #9 waited 5 days for a label
+  and took 3 minutes to build. So one `agent:ready` on a `type:milestone` issue covers the whole outcome. Agents plan
+  the slices, change the plan as they learn, decide small things and list them in one PR. They ask first only about
+  money, secrets, data loss, `ask_first` files, letting people in, and contradicting the roadmap.
+  - **One long branch and one draft PR per milestone**, with the validator checking what's new at each checkpoint.
+    The proposal was a PR per slice, merged into a milestone branch by the runner. This gives the same checks with no
+    merging by agents or the runner, no slice issues to approve or close, and one place to read. Cost: a big final diff, so the PR opens
+    with what to try, the decisions and the riskiest parts.
+  - **An approved issue without a spec gets built**, to a contract the agent posts first. It used to come back
+    for a second approval. `agent:spec` still gives a spec to read first.
+  - **A comment is an answer** on a milestone. No labels to swap.
+  - **The cap went from 12 to 30 runs a day.** The plan's usage limit is the real pace, and the owner wants to use it.
+  - Limits stay in plain code: failed runs, failed validations in a row, 25 checks without the owner looking.
+  - Alternatives: auto-approving specs (the owner would still get a PR per slice); one very long run (a cloud run
+    ends at 75 minutes, and nothing checks the work on the way).
+
 - 2026-12-18 · **PR pushes come from the runner; agent-events stops listening to PR labels (kit 1.3.6).** The
   `pull_request_target` trigger never started on GitHub: 6 runs, all `startup_failure`, in agent-ops and
   montessori, whether claude[bot] or the owner added the label. The API doesn't say why. The pushes it was

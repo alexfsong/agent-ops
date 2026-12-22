@@ -50,7 +50,9 @@ if code_changed and verify.is_file():
             problems.append("scripts/verify timed out.")
 if code_changed and not any(f.startswith("docs/agents/") for f in changed):
     problems.append("Record the session: update docs/agents/PROGRESS.md and add docs/agents/journal/<date>-issue-<n>.md.")
-problems.append(f"You claimed #{n} but haven't handed it off. Finish with one of:\n"
+milestone = f"  scripts/agent/gh-agent checkpoint {n} --title \"...\" --plan-file <file> --body-file <file>   (a milestone: slices built)\n" \
+    if ak.milestone_number(ak.current_branch(root)) == n else ""
+problems.append(f"You claimed #{n} but haven't handed it off. Finish with one of:\n{milestone}"
                 f"  scripts/agent/gh-agent pr --issue {n} --title \"...\" --body-file <file>   (work done, pushed)\n"
                 f"  scripts/agent/gh-agent block {n} \"<specific question>\"                 (need a human)\n"
                 f"  scripts/agent/gh-agent release {n} --reason \"...\"                       (giving it back)")

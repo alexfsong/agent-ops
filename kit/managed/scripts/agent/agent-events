@@ -7,7 +7,7 @@ From the GitHub event ($GITHUB_EVENT_NAME, $GITHUB_EVENT_PATH) it
     issue labeled agent:blocked         ⛔ needs your answer (high), with the question and a button to the agent's session
     agent-verify failed on claude/*     ❌ CI failing on an agent branch (high)
     issue labeled agent:proposed        📝 needs your approval: a spec, or an issue an agent proposed
-    issue labeled agent:wip             🏗️ an agent started (silent)
+    issue labeled agent:wip             🏗️ an agent started (silent; not for milestones, which restart many times)
 PR pushes (👀 ready for review, ⛔ needs you on a PR) come from the runner, scripts/agent/agent-run.
 Labeling an issue agent:now or a PR agent:fix starts the Actions runner (agent-run), not this script.
 A missing secret switches the pushes off. Set them with `ao secrets` (agent-ops). Managed by agent-ops: `ao sync` overwrites it.
@@ -43,8 +43,8 @@ def decide(name: str, ev: dict, repo: str) -> dict | None:
     if name == "workflow_run":
         wr = ev.get("workflow_run") or {}
         branch = wr.get("head_branch") or ""
-        if wr.get("conclusion") != "failure" or not branch.startswith("claude/"):
-            return None
+        if wr.get("conclusion") != "failure" or not branch.startswith("claude/") or ak.milestone_number(branch):
+            return None  # a milestone's branch is work in progress: the runner sends it back for a fix by itself
         prs = wr.get("pull_requests") or []
         n = prs[0]["number"] if prs else None
         return {"push": {"title": f"{proj}{f' PR{n}' if n else ''} ❌ CI failing", "message": f"{wr.get('name') or 'CI'} failed on {branch}",
@@ -59,6 +59,8 @@ def decide(name: str, ev: dict, repo: str) -> dict | None:
     p = PUSHES.get(label)
     if not p or not (p[4] if is_pr else p[3]):
         return None
+    if label == "agent:wip" and ak.is_milestone(lb["name"] for lb in obj.get("labels") or []):
+        return None  # one per run would be noise; the daily summary has the progress
     message = f"{title}\n{HINTS[label]}" if label in HINTS else title
     return {"push": {"title": f"{proj} {'PR' if is_pr else '#'}{n} {p[0]}", "message": message, "priority": p[1], "tags": p[2],
                      "url": url, "number": n, "trail": label != "agent:proposed", "body": obj.get("body") or "", "label": label}}
