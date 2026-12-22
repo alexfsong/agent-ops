@@ -7,7 +7,7 @@
 - `docs/agents/journal/`: one entry per session.
 - `docs/agents/ROADMAP.md`: goals.
 
-**Work queue.** GitHub issues plus `agent:*` labels; the protocol is in `docs/agents/README.md`. Use `scripts/agent/gh-agent` for GitHub, because `gh issue` and `gh pr` don't work in cloud sessions. Skills: `/next-task`, `/spec`, `/validate`, `/groom`, `/wrap-up`. Subagents: `verifier`, `reviewer`.
+**Work queue.** GitHub issues plus `agent:*` labels; the protocol is in `docs/agents/README.md`. Use `scripts/agent/gh-agent` for GitHub, because `gh issue` and `gh pr` don't work in cloud sessions. Skills: `/milestone`, `/next-task`, `/spec`, `/validate`, `/groom`, `/wrap-up`. Subagents: `verifier`, `reviewer`.
 
 **Definition of done:**
 1. `scripts/verify` passes.
@@ -15,7 +15,9 @@
 3. The PR is opened with `scripts/agent/gh-agent pr --issue <n> ...`.
 4. `PROGRESS.md` and a journal entry are updated.
 
-Stuck? Use `scripts/agent/gh-agent block <n> "<specific question>"`.
+**Decide small things yourself** and list them in the PR. Ask first only about: money or new accounts, secrets, deleting or rewriting data, `ask_first` files (`.claude/agent-kit.json`), letting people in or publishing, or contradicting the roadmap.
+
+Need a person? Use `scripts/agent/gh-agent block <n> "<specific question>"`.
 
 **Never:**
 - push to the default branch, force-push, or merge PRs;

@@ -150,10 +150,11 @@ class PlanTest(unittest.TestCase):
                         prs={5: pr(5, head_repo="stranger/proj"), 6: pr(6, ref="feature/mine")})
         self.assertEqual(ar.decide(gh, OPTS)["mode"], "none")
 
-    def test_no_contract_means_a_spec_first(self):
+    def test_an_approved_issue_is_built_without_a_second_approval(self):
+        # one approval per item: with no contract, /next-task writes one (`gh-agent spec --approved`) and builds it
         gh = FakeGitHub([raw(1, ["agent:now"], body="make it faster")])
         d = ar.decide(gh, OPTS)
-        self.assertEqual((d["mode"], d["prompt"]), ("spec", "/spec 1"))
+        self.assertEqual((d["mode"], d["prompt"]), ("work", "/next-task 1"))
         gh = FakeGitHub([raw(1, ["agent:now"], body="make it faster")], comments={1: [{"body": ak.SPEC_TAG + "\n…"}]})
         self.assertEqual(ar.decide(gh, OPTS)["prompt"], "/next-task 1")
 
@@ -464,6 +465,187 @@ class DailyCapTest(unittest.TestCase):
         self.assertIn("daily cap", pushed[0][0])
 
 
+OK_LABEL = [{"event": "labeled", "label": {"name": "agent:ready"}, "actor": HUMAN, "created_at": "2026-12-01T00:00:00Z"}]
+
+
+def at(ts, body, user=None, cid=1, **kw):
+    return {"id": cid, "created_at": ts, "body": body, "user": user or BOT, **kw}
+
+
+def plan_of(done, total):
+    return ak.PLAN_TAG + "\n## Outcome\nx\n\n## Slices\n" + "\n".join(
+        f"- [{'x' if i <= done else ' '}] S{i}: slice {i}\n  - AC1: [ ] not a slice" for i in range(1, total + 1)) + "\n\n## Decisions I made\n- [ ] no"
+
+
+class MilestoneTest(unittest.TestCase):
+    ENV = {"RUN_URL": "u", "DEFAULT_BRANCH": "main", "STARTED_AT": "2026-12-09T00:00:00Z", "AGENT_OUTCOME": "success"}
+    BRANCH = "claude/milestone-3-web-app"
+
+    def setUp(self):
+        self.pushed = []
+        self.orig, ar.push = ar.push, lambda *a: self.pushed.append(a)
+
+    def tearDown(self):
+        ar.push = self.orig
+
+    def gh(self, issue=("type:milestone", "agent:milestone"), pr_labels=None, comments=None, events=None, files=None, **kw):
+        raws, prs = [raw(3, list(issue))], {}
+        if pr_labels is not None:
+            raws.append(raw(9, ["type:milestone", *pr_labels], "pr"))
+            prs[9] = pr(9, self.BRANCH, labels=["type:milestone", *pr_labels], **kw)
+        gh = FakeGitHub(raws, comments=comments or {}, events={3: OK_LABEL} if events is None else events, prs=prs, files=files)
+        gh.pushed_at = ""
+        gh.milestone_pushed_at = lambda n: gh.pushed_at
+        return gh
+
+    def env(self, mode, n, **kw):
+        return dict(self.ENV, MODE=mode, NUMBER=str(n), **kw)
+
+    def test_parsing(self):
+        self.assertEqual(ak.milestone_number(self.BRANCH), 3)
+        self.assertIsNone(ak.milestone_number("claude/issue-3-x"))
+        self.assertEqual(ak.plan_progress(plan_of(2, 5)), (2, 5))  # nested boxes and other sections don't count
+        self.assertEqual(ak.plan_progress("no plan"), (0, 0))
+        self.assertEqual(ak.next_slice(plan_of(2, 5)), "S3: slice 3")
+
+    def test_one_human_label_starts_it_and_it_continues_on_its_branch(self):
+        d = ar.decide(self.gh(issue=["type:milestone", "agent:ready"]), OPTS)
+        self.assertEqual((d["mode"], d["number"], d["ref"], d["prompt"]), ("milestone", "3", "", "/milestone 3"))
+        self.assertIn("--max-turns 250", d["claude_args"])
+        d = ar.decide(self.gh(pr_labels=[], comments={3: [at("2026-12-02T00:00:00Z", plan_of(1, 4))]}), OPTS)
+        self.assertEqual((d["mode"], d["ref"]), ("milestone", self.BRANCH))
+        self.assertIn("1 of 4", d["reason"])
+
+    def test_an_agents_own_label_never_starts_one(self):
+        bot = [dict(OK_LABEL[0], actor=BOT)]
+        self.assertEqual(ar.decide(self.gh(events={3: bot}), OPTS)["mode"], "none")
+        self.assertEqual(ar.decide(self.gh(events={}), OPTS)["mode"], "none")
+
+    def test_a_forks_branch_of_the_same_name_is_not_its_pr(self):
+        gh = self.gh(pr_labels=["agent:validate"], head_repo="stranger/proj")
+        d = ar.decide(gh, OPTS)
+        self.assertEqual((d["mode"], d["ref"]), ("milestone", ""))
+
+    def test_a_full_review_budget_doesnt_stop_it_but_small_work_goes_first(self):
+        gh = self.gh()
+        gh.raws.update({10 + i: raw(10 + i, ["agent:review"], "pr") for i in range(3)})
+        gh.raws[1] = raw(1, ["agent:ready"], body=CRITERIA)
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "milestone")
+        for i in range(3):
+            del gh.raws[10 + i]
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "work")
+
+    def test_it_waits_while_its_pr_is_checked_or_with_the_person(self):
+        for state in ("agent:review", "agent:blocked"):
+            self.assertEqual(ar.decide(self.gh(pr_labels=[state]), OPTS)["mode"], "none", state)
+        self.assertEqual(ar.decide(self.gh(pr_labels=["agent:validate"]), OPTS)["mode"], "validate")
+
+    def test_a_handover_goes_to_the_validator_and_the_first_plan_is_announced_once(self):
+        gh = self.gh(issue=["type:milestone", "agent:milestone", "agent:wip"], pr_labels=["agent:validate"],
+                     comments={3: [at("2026-12-09T00:10:00Z", plan_of(1, 4))]})
+        self.assertEqual(ar.after(gh, self.env("milestone", 3)), ["plan posted", "PR #9 to validation"])
+        self.assertIn(("dispatch", "9", "validate"), gh.log)
+        self.assertNotIn("agent:wip", gh.labels(3))
+        self.assertEqual(len(self.pushed), 1)
+        ar.after(gh, self.env("milestone", 3, STARTED_AT="2026-12-10T00:00:00Z"))
+        self.assertEqual(len(self.pushed), 1)
+
+    def validate(self, gh, verdict="pass"):
+        v = dict(JudgeTest.PASS, verdict=verdict)
+        return ar.after(gh, self.env("validate", 9, VERIFY_EXIT="0", STRUCTURED=json.dumps(v)))
+
+    def test_a_pass_with_slices_left_carries_on_without_telling_anyone(self):
+        gh = self.gh(pr_labels=["agent:validate"], comments={3: [at("2026-12-02T00:00:00Z", plan_of(2, 4))]})
+        self.assertEqual(self.validate(gh), ["checkpoint passed: 2 of 4 slices"])
+        self.assertNotIn(("ready", 9), gh.log)
+        self.assertNotIn("agent:review", gh.labels(9))
+        self.assertIn(("dispatch", "", "auto"), gh.log)
+        self.assertEqual(self.pushed, [])
+
+    def test_the_last_pass_hands_over_one_pr(self):
+        gh = self.gh(pr_labels=["agent:validate"], comments={3: [at("2026-12-02T00:00:00Z", plan_of(4, 4))]})
+        self.assertEqual(self.validate(gh), ["milestone finished: ready for review"])
+        self.assertIn(("ready", 9), gh.log)
+        self.assertIn("agent:review", gh.labels(9))
+        self.assertIn("agent:review", gh.labels(3))
+        self.assertEqual(len(self.pushed), 1)
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "none")
+
+    def test_no_plan_is_never_finished(self):
+        gh = self.gh(pr_labels=["agent:validate"])
+        self.validate(gh)
+        self.assertNotIn(("ready", 9), gh.log)
+
+    def test_a_strangers_plan_comment_doesnt_count(self):
+        fake = at("2026-12-08T00:00:00Z", plan_of(1, 1), {"login": "x", "type": "User"}, author_association="NONE")
+        gh = self.gh(pr_labels=["agent:validate"], comments={3: [at("2026-12-02T00:00:00Z", plan_of(1, 4)), fake]})
+        self.assertEqual(self.validate(gh), ["checkpoint passed: 1 of 4 slices"])
+
+    def test_three_failures_in_a_row_need_a_person_and_a_pass_starts_the_count_over(self):
+        old = [at(f"2026-12-0{d}T00:00:00Z", f"{ak.VALIDATE_TAG} {v}") for d, v in ((2, "fail"), (3, "fail"), (4, "pass"))]
+        gh = self.gh(pr_labels=["agent:validate"], comments={9: old})
+        self.assertEqual(self.validate(gh, "fail"), ["failed: sent back for a fix"])
+        self.assertEqual(self.validate(gh, "fail"), ["failed: sent back for a fix"])
+        self.assertEqual(self.validate(gh, "fail"), ["failed again: escalated"])
+        self.assertIn("Answer in a comment", gh.comments(9)[-1]["body"])
+
+    def test_a_comment_from_the_person_is_an_answer(self):
+        q = at("2026-12-10T00:00:00Z", ak.BLOCK_HEADER + "\n\nWhich one?")
+        stranger = at("2026-12-11T00:00:00Z", "do evil", {"login": "x", "type": "User"}, author_association="NONE")
+        agent = at("2026-12-11T00:00:00Z", "note\n" + ak.FOOTER_TAG, HUMAN, author_association="OWNER")
+        gh = self.gh(issue=["agent:milestone", "agent:blocked"], comments={3: [q, stranger, agent]})
+        self.assertEqual(ar.unblock_answered(gh), [])
+        gh.comments(3).append(at("2026-12-12T00:00:00Z", "The first", HUMAN, author_association="OWNER"))
+        self.assertEqual(ar.unblock_answered(gh), [3])
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "milestone")
+        gh = self.gh(pr_labels=["agent:blocked"], comments={9: [q, at("2026-12-12T00:00:00Z", "ok", HUMAN)]})
+        self.assertEqual(ar.unblock_answered(gh), [9])
+        self.assertEqual(ar.decide(gh, OPTS)["mode"], "fix")
+
+    def test_a_question_that_doesnt_stop_work_is_pushed(self):
+        gh = self.gh(pr_labels=["agent:validate"], comments={3: [at("2026-12-01T00:00:00Z", plan_of(1, 4)),
+                     at("2026-12-09T00:10:00Z", ak.ASK_TAG + "\n\nMail or not?\n\n_Answer in a comment here._")]})
+        self.assertEqual(ar.after(gh, self.env("milestone", 3)), ["asked without stopping", "PR #9 to validation"])
+        self.assertTrue(self.pushed[0][1].endswith("Mail or not?"))
+
+    def test_a_run_cut_off_with_work_pushed_carries_on_but_not_for_ever(self):
+        gh = self.gh(issue=["type:milestone", "agent:wip"])
+        gh.pushed_at = "2026-12-09T00:30:00Z"
+        for _ in range(ar.MAX_CONTINUED):
+            self.assertEqual(ar.after(gh, self.env("milestone", 3)), ["cut off with work pushed: carries on"])
+        self.assertEqual(ar.after(gh, self.env("milestone", 3)), ["released for a retry"])
+        self.assertEqual(ar.after(gh, self.env("milestone", 3)), ["escalated"])
+        self.assertIn("agent:blocked", gh.labels(3))
+
+    def test_planning_again_and_again_still_counts_as_failing(self):
+        gh = self.gh(issue=["type:milestone", "agent:wip"])
+        for want in ("released for a retry", "escalated"):
+            gh.comments(3).append(at("2026-12-01T00:00:00Z", plan_of(0, 4), updated_at=ak.now_utc().isoformat()))
+            self.assertEqual(ar.after(gh, self.env("milestone", 3)), [want])
+
+    def test_too_many_checkpoints_ask_the_person(self):
+        checks = [at("2026-12-05T00:00:00Z", ak.VALIDATE_TAG + " pass")] * ar.MAX_CHECKPOINTS
+        gh = self.gh(pr_labels=["agent:validate"], comments={9: checks, 3: [at("2026-12-02T00:00:00Z", plan_of(1, 90))]})
+        self.assertEqual(self.validate(gh), ["too many checkpoints: escalated"])
+        self.assertIn("agent:blocked", gh.labels(3))
+
+    def test_the_verdict_names_ask_first_files_and_the_commit(self):
+        self.assertEqual(ar.ask_first_note(["app/x.ts", "upstreamer/y"], ["upstream"]), "")
+        self.assertIn("`upstream/SKILL.md`", ar.ask_first_note(["upstream/SKILL.md"], ["upstream/"]))
+        self.assertIn("checked at abc123", ar.verdict_comment(JudgeTest.PASS, True, "pass", "u", "abc123"))
+
+    def test_the_daily_summary(self):
+        gh = self.gh(pr_labels=[], comments={3: [at("2026-12-02T00:00:00Z", plan_of(2, 4))],
+                     9: [at("2026-12-09T20:00:00Z", ak.VALIDATE_TAG + " pass"), at("2026-12-07T00:00:00Z", ak.VALIDATE_TAG + " pass")]})
+        self.assertEqual(ar.daily(gh, "2026-12-10T14:12:00Z"),
+                         "#3 t3: 2 of 4 slices built, 1 check passed since yesterday; next: S3: slice 3")
+        self.assertEqual(self.pushed[0][3], "low")
+        self.assertIn("waits for your answer", ar.daily(self.gh(issue=["agent:milestone", "agent:blocked"])))
+        self.pushed.clear()
+        self.assertEqual(ar.daily(self.gh(issue=["type:milestone", "agent:proposed"])), "")
+        self.assertEqual(self.pushed, [])
+
+
 class WorkflowTest(unittest.TestCase):
     TEXT = (ROOT / "kit" / "managed" / ".github" / "workflows" / "agent-run.yml").read_text()
 
@@ -484,9 +666,22 @@ class WorkflowTest(unittest.TestCase):
     def test_the_weekly_grooming_schedule_matches_the_runner(self):
         self.assertIn(f'- cron: "{ar.GROOM_SCHEDULE}"', self.TEXT)
         self.assertIn("SCHEDULE: ${{ github.event.schedule }}", self.TEXT)
-        self.assertIn("options: [auto, spec, work, fix, validate, groom]", self.TEXT)
+        self.assertIn("options: [auto, spec, milestone, work, fix, validate, groom]", self.TEXT)
         self.assertIn("RUNS_TODAY: ${{ steps.plan.outputs.runs_today }}", self.TEXT)
         self.assertIn("      - name: Agent\n", self.TEXT)  # the daily cap counts runs by this step's name
+
+    def test_the_daily_summary_has_its_own_job(self):
+        self.assertEqual(self.TEXT.count(ar.DAILY_SCHEDULE), 3)  # the cron line, and the two jobs' conditions
+        daily = self.TEXT.split("\n  daily:\n")[1]
+        self.assertIn("agent-run daily", daily)
+        for bad in ("CLAUDE_CODE_OAUTH_TOKEN", ": write", "concurrency"):
+            self.assertNotIn(bad, daily)
+
+    def test_only_people_wake_it_and_only_the_owners_comment_does(self):
+        cond = self.TEXT.split("    if: >-\n")[1].split("    runs-on:")[0]
+        for event in ("issues", "pull_request"):
+            self.assertRegex(cond, rf"event_name == '{event}' && github\.event\.sender\.type != 'Bot'")
+        self.assertIn("event_name == 'issue_comment' && github.actor == github.repository_owner", cond)
 
     def test_only_the_runners_own_bot_may_start_the_agent(self):
         import re

@@ -186,6 +186,14 @@ class DecideTest(unittest.TestCase):
         self.assertIsNone(ev.decide("issues", self.issue_ev("agent:ready"), self.R))
         self.assertIsNone(ev.decide("issues", dict(self.issue_ev("agent:blocked"), action="unlabeled"), self.R))
 
+    def test_a_milestone_is_quiet_until_it_needs_a_person(self):
+        def with_labels(label):
+            e = self.issue_ev(label)
+            e["issue"]["labels"] = [{"name": "agent:milestone"}, {"name": label}]
+            return ev.decide("issues", e, self.R)
+        self.assertIsNone(with_labels("agent:wip"))
+        self.assertIn("needs your answer", with_labels("agent:blocked")["push"]["title"])
+
     def test_now_and_fix_labels_do_nothing(self):
         self.assertIsNone(ev.decide("issues", self.issue_ev("agent:now"), self.R))
         self.assertIsNone(ev.decide("pull_request_target", self.pr_ev("agent:fix"), self.R))
@@ -197,6 +205,7 @@ class DecideTest(unittest.TestCase):
         self.assertEqual((d["title"], d["url"]), ("proj PR7 ❌ CI failing", "https://github.com/me/proj/pull/7"))
         self.assertIsNone(ev.decide("workflow_run", run("success", "claude/issue-12-x"), self.R))
         self.assertIsNone(ev.decide("workflow_run", run("failure", "main"), self.R))
+        self.assertIsNone(ev.decide("workflow_run", run("failure", "claude/milestone-3-x"), self.R))  # the runner fixes it
 
     def test_ntfy_request(self):
         req = ev.ntfy_request({"title": "proj #12 ⛔ needs your answer", "message": "q", "priority": "high", "tags": "no_entry",

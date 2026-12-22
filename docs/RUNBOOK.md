@@ -97,18 +97,25 @@ what they need: **Needs you** (with each question word for word), **Working** (w
 
 ## Daily and weekly
 
-- **Delegating:** file an idea as an issue and label it `agent:spec` (or `ao new P "title" --spec`). An agent writes
+- **The usual loop:** approve a milestone (`agent:ready` on a `type:milestone` issue), get on with your day, and
+  review one PR when 🏁 arrives. The ☀️ summary says how far it is. Comment on the milestone's issue at any time to
+  change direction. The next run reads it.
+- **Delegating something small:** file an issue and label it `agent:ready`. The agent works out the details, builds it
+  and lists its decisions in the PR.
+- **Reading the spec first:** label it `agent:spec` instead (or `ao new P "title" --spec`). An agent writes
   a spec and labels it `agent:proposed`, and you get a 📝 *needs your approval* push. Read it on your phone:
   - if it's right, label it `agent:ready` (or `agent:now` to go next);
   - if it's not, comment what's wrong and label it `agent:spec` again.
-
-  An issue filed with the *Agent task* form, with real acceptance criteria, can go straight to `agent:ready`.
 - **Priority:** `prio:p0`–`p3` on approved items, and `agent:now` for "next".
 - **When a push arrives:**
   - 👀 *ready for review*: the validator has already checked the PR against the spec; its verdict is a comment on the
     PR. Merge it, or comment and label it `agent:fix`.
-  - ⛔ *needs you*: an agent asked a question, or the runner gave up after two tries. The issue says which and why.
-    Answer, then label `agent:ready` (or `agent:fix` on a PR).
+  - 🏁 *ready to review*: a whole milestone. Follow the PR's *Try this* and *Before you merge*, then merge, or
+    comment and label the PR `agent:fix`.
+  - ⛔ *needs you*: an agent asked a question, or the runner gave up. The issue says which and why. On a milestone, or
+    its PR, just comment: work resumes by itself. Otherwise answer, then label `agent:ready` (or `agent:fix` on a PR).
+  - ❓ *a question (work continues)*: answer when it suits you, in a comment.
+  - 🗺️ *planned* and ☀️ *today*: nothing to do.
   - ❌ *CI failing*: label the PR `agent:fix`, or open a session on it.
   - 📝 *needs your approval*: a spec, or an issue an agent proposed. Label it `agent:ready` to build it, or comment
     and label it `agent:spec` to change it first. Close it if you don't want it.
@@ -121,7 +128,8 @@ what they need: **Needs you** (with each question word for word), **Working** (w
 - **Grooming with an agent:** in a session on agent-ops, `/fleet groom <project>` (or "let's groom montessori"); in
   a session on the project itself, `/groom`. It shows the roadmap and its draft proposals first and files only what
   you keep; what you approve in the chat goes straight to `agent:ready`, and a roadmap change becomes a PR.
-- **Weekly:** the runner grooms each repo on Sundays (13:47 UTC): it proposes up to 2 issues tied to the roadmap and
+- **Weekly:** the runner grooms each repo on Sundays (13:47 UTC): it proposes up to 2 issues (the next roadmap
+  milestone as one of them, when none is under way) and
   rewrites the "📍 Roadmap and weekly review" issue. With an empty roadmap, its first proposal is a draft roadmap
   for you to edit and approve. Run it any time: Actions → agent-run → Run workflow, mode `groom`.
 - **Usage:** claude.ai → Settings → Usage. If agents starve your daytime work, lower `max_runs_per_day` or the
@@ -133,12 +141,13 @@ Every limit is plain code in `scripts/agent/agent-run`, and every one can be cha
 `kit_options`:
 - **Nothing is built without you.** Agents only build issues you approved (`agent:ready`/`agent:now`); grooming and
   specs only propose. Merging is always yours.
-- **Daily cap:** at most `max_runs_per_day` (default 12) agent runs per repo per UTC day. A whole item is 3 to 5 runs
-  (spec, build, validate, maybe a fix and a second validation). You get one ⏸️ push when it's reached. A run you
+- **Daily cap:** at most `max_runs_per_day` (default 30) agent runs per repo per UTC day. A single issue is 2 to 4 runs; a
+  milestone is 2 or 3 per batch of slices. In practice your plan's usage limit is what paces them. You get one ⏸️ push when it's reached. A run you
   start by hand from the Actions tab still goes ahead.
-- **Review budget:** no new builds while `review_budget` (default 3) PRs wait for you.
+- **Review budget:** no new single issues while `review_budget` (default 3) PRs wait for you.
 - **One at a time:** `max_wip` (default 1) item per repo, and one runner per repo.
-- **Retries:** two failed runs or two failed validations and the item goes to you (⛔).
+- **Retries:** two failed runs or two failed validations and the item goes to you (⛔). A milestone comes to you after
+  two failed runs, three failed validations in a row, or 25 checks since you last looked.
 - **Per run:** `--max-turns` per mode (`max_turns`) and a 75-minute step timeout.
 - **Your plan's usage limit:** when it's hit, the item is paused, not failed, and tried again later.
 - **Off switch:** project-setup with the runner `off`, or `"status": "paused"` for the whole project.
@@ -170,7 +179,7 @@ Set `kit_options` on a project in `projects.json` and merge: kit-sync writes the
 {"name": "montessori", "kit_options": {"session_start": "quiet"}}
 {"name": "dst-syndicate", "kit_options": {"max_runs_per_day": 20, "groom": 3, "review_budget": 2}}
 ```
-Runner options: `max_runs_per_day` (12), `review_budget` (3), `max_wip` (1), `groom` (2 proposals a week; 0: the review issue only; `"off"`: no run),
+Runner options: `ask_first` (paths agents ask about before changing, such as `["upstream"]`; the verdict also flags a PR that touches them), `max_runs_per_day` (30), `review_budget` (3), `max_wip` (1), `groom` (2 proposals a week; 0: the review issue only; `"off"`: no run),
 `max_turns` (`{"work": 150, ...}`).
 
 ## Changing the kit
@@ -184,7 +193,7 @@ a commit on a `claude/agent-kit-<version>` branch and a PR, like any other chang
 | Symptom | Fix |
 |---|---|
 | No pushes | `ao secrets --check` should show *phone pushes: on*. Then look at the repo's Actions tab: an `agent-events` run per label change, with its log. Test ntfy: `curl -d test <your topic URL>` |
-| `agent:now` didn't start anything | `ao secrets --check` should show *queue runner: on*. Open Actions → *agent-run*: the latest run's summary says what it picked and why (busy, review budget full, waiting for a spec). |
+| `agent:now` didn't start anything | `ao secrets --check` should show *queue runner: on*. Open Actions → *agent-run*: the latest run's summary says what it picked and why (busy, review budget full). |
 | The runner keeps failing on an item | After two failures it labels the item `agent:blocked` and pushes. The failure comments link each run's log. Fix the cause, then label it `agent:ready`. |
 | The runner never pushes, opens PRs or labels | The Claude GitHub App isn't installed on the repo, or the token expired: run `claude setup-token` again, then `ao secrets <project> --claude`. |
 | `/fleet` can't see a project | That session isn't attached to the repo: `/fleet` adds it with `add_repo`. Approve the prompt. |

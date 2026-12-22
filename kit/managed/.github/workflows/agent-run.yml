@@ -9,9 +9,12 @@ on:
     types: [labeled]
   pull_request:
     types: [labeled]
+  issue_comment:
+    types: [created]  # your answer on a blocked milestone starts it again
   schedule:
     - cron: "41 */2 * * *"
     - cron: "47 13 * * 0"  # weekly grooming, Sundays: GROOM_SCHEDULE in scripts/agent/agent-run
+    - cron: "12 14 * * *"  # the daily summary: DAILY_SCHEDULE in scripts/agent/agent-run
   workflow_dispatch:
     inputs:
       number:
@@ -21,7 +24,7 @@ on:
       mode:
         description: What to do with it
         type: choice
-        options: [auto, spec, work, fix, validate, groom]
+        options: [auto, spec, milestone, work, fix, validate, groom]
         default: auto
 permissions:
   contents: read
@@ -30,9 +33,15 @@ jobs:
     # Only wake-ups start a runner: a label that matters, the schedule, or a dispatch. Skipped jobs cost nothing.
     if: >-
       vars.AGENT_RUNNER == 'on' && (
-        github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        || (github.event_name == 'issues' && contains(fromJSON('["agent:spec","agent:ready","agent:now"]'), github.event.label.name))
-        || (github.event_name == 'pull_request' && github.event.label.name == 'agent:fix'
+        (github.event_name == 'schedule' && github.event.schedule != '12 14 * * *') || github.event_name == 'workflow_dispatch'
+        || (github.event_name == 'issues' && github.event.sender.type != 'Bot'
+            && contains(fromJSON('["agent:spec","agent:ready","agent:now","agent:milestone"]'), github.event.label.name))
+        || (github.event_name == 'issue_comment' && github.actor == github.repository_owner
+            && contains(github.event.issue.labels.*.name, 'agent:blocked')
+            && (contains(github.event.issue.labels.*.name, 'type:milestone')
+                || contains(github.event.issue.labels.*.name, 'agent:milestone')))
+        || (github.event_name == 'pull_request' && github.event.sender.type != 'Bot'
+            && contains(fromJSON('["agent:fix","agent:validate"]'), github.event.label.name)
             && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -128,5 +137,23 @@ jobs:
           VERIFY_EXIT: ${{ steps.verify.outputs.exit }}
           RUNS_TODAY: ${{ steps.plan.outputs.runs_today }}
           MAX_RUNS: ${{ steps.plan.outputs.max_runs }}
+          AGENT_NTFY_URL: ${{ secrets.AGENT_NTFY_URL }}
+          AGENT_NTFY_TOKEN: ${{ secrets.AGENT_NTFY_TOKEN }}
+  daily:
+    # One push a day about the milestones under way. It isn't in the agent-run group, so it never waits for an agent.
+    if: vars.AGENT_RUNNER == 'on' && github.event_name == 'schedule' && github.event.schedule == '12 14 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 scripts/agent/agent-run daily
+        env:
+          GH_TOKEN: ${{ github.token }}
           AGENT_NTFY_URL: ${{ secrets.AGENT_NTFY_URL }}
           AGENT_NTFY_TOKEN: ${{ secrets.AGENT_NTFY_TOKEN }}

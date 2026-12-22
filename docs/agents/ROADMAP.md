@@ -4,8 +4,8 @@ Humans own this file; agents propose changes in PRs. `/groom` turns roadmap item
 
 ## Goals
 - Agents work around the clock on every active project, paced to what the Claude Pro plan allows.
-- I delegate by approving specs, set priority with labels, and get back PRs that are small, verified and already
-  checked by an independent validator. GitHub is the board, ntfy pushes reach me, and the Claude app is where I
+- I delegate by approving milestones. Agents choose the slices and the effort, ask only when it matters, and hand me
+  one finished PR per milestone, already checked by an independent validator. GitHub is the board, ntfy pushes reach me, and the Claude app is where I
   steer a session when I want to.
 - Adding a project takes one command (`ao bootstrap`) and stays in sync (`ao sync`).
 
@@ -37,6 +37,10 @@ GitHub milestones mirror the ROADMAP goals. *Done when:* a week's planning takes
 no model involved. They show milestone progress, merged PRs, first-pass validation rate, rework, stuck items and
 what's next. A morning push lists what's waiting on you. *Done when:* "how's montessori going?" is answered by one
 issue.
+
+**Phase 3b: milestones (kit 1.4.0, 2026-12-22).** Approve once, review once; see WORKFLOW. *Done when:* montessori's
+web app (sign-in and saved conversations) has gone from one approval to one merged PR, and the owner says the number
+of interruptions is right. Then dst-syndicate.
 
 **Phase 5: tune.** After two weeks of real runs, adjust the spec format, sizes, review budget and schedule.
 

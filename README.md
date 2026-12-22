@@ -7,9 +7,9 @@ nothing heavy runs on the Mac.
 - **A queue I control from my phone.** Work is GitHub issues. An issue becomes agent work when it gets
   the `agent:ready` label (or `agent:now`). Agents only pick up what I've approved, and they end every
   session with a PR or a specific question.
-- **Spec first, independently checked.** An agent writes a spec, and I approve it from the GitHub app. The queue
-  runner (GitHub Actions) builds it and opens a draft PR. A separate, read-only agent then validates the PR against
-  the spec, and only a PR that passes reaches me. See [docs/WORKFLOW.md](docs/WORKFLOW.md).
+- **Approve once, review once.** I approve a milestone from the roadmap in the GitHub app. The queue runner (GitHub
+  Actions) plans it, builds it in slices and decides the small things. A separate, read-only agent checks every batch,
+  and I get one finished PR. Agents ask me only about what matters: money, secrets, data, direction. See [docs/WORKFLOW.md](docs/WORKFLOW.md).
 - **Cloud agents I can watch and talk to.** Every agent is a Claude Code cloud session. I watch it live and
   answer it in the Claude app (Code tab), on claude.ai/code or in the desktop app.
 - **One session to run them all.** `/fleet` in a session on this repo shows what every agent is doing and

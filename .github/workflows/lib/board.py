@@ -29,6 +29,7 @@ OPTIONS = [
     ("human-only", "🙋 Human only", "PINK", "Labeled human-only"),
     ("validate", "🧪 Validating", "PURPLE", "The independent validator is checking it"),
     ("fix", "🔧 Fixing", "ORANGE", "Sent back to the builder after validation"),
+    ("milestone", "🗺️ Milestone under way", "BLUE", "Approved; agents build it in slices and you get one PR"),
     ("wip", "🤖 Agent working", "BLUE", "An agent is on it now"),
     ("now", "⏩ Next", "BLUE", "Jumps the queue"),
     ("ready", "📋 Queued", "GRAY", "Approved, waiting for the runner"),
