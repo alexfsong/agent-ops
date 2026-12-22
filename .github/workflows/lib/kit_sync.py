@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -42,6 +43,11 @@ def checks_verdict(runs: list[dict], required=REQUIRED) -> str:
     if all(n in names for n in required) and all(r.get("status") == "completed" for r in runs):
         return "pass"
     return "pending"
+
+
+def kit_version(root: Path = ROOT) -> str:
+    """The version being handed out. Not ak.KIT_VERSION: that's agent-ops' own installed copy, which this sync updates."""
+    return re.search(r'^KIT_VERSION = "([^"]+)"', (root / "kit/managed/scripts/agent/agentkit.py").read_text(), re.M).group(1)
 
 
 def branch_name(version: str, sha: str) -> str:
@@ -149,7 +155,7 @@ def main() -> int:
     cfg = json.loads((ROOT / "projects.json").read_text())
     wanted = set((os.environ.get("PROJECTS") or "").split())
     ps = [p for p in cfg["projects"] if p.get("status", "active") == "active" and (not wanted or p["name"] in wanted)]
-    version, sha = ak.KIT_VERSION, os.environ.get("SOURCE_SHA") or sh("git", "rev-parse", "HEAD", cwd=ROOT)
+    version, sha = kit_version(), os.environ.get("SOURCE_SHA") or sh("git", "rev-parse", "HEAD", cwd=ROOT)
     prs, problems = [], []
     for p in ps:
         try:

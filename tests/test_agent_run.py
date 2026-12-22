@@ -211,6 +211,14 @@ class JudgeTest(unittest.TestCase):
         self.assertEqual(ar.judge(dict(self.PASS, criteria=[{"id": "AC1", "status": "unverified", "evidence": ""}]), True), "fail")
         self.assertEqual(ar.judge(None, True), "fail")
 
+    def test_what_only_a_person_can_check_doesnt_block_the_pr(self):
+        ok, mine = {"id": "AC1", "status": "pass", "evidence": "t"}, {"id": "OUTCOME", "status": "owner", "evidence": "live key"}
+        self.assertEqual(ar.judge(dict(self.PASS, criteria=[ok, mine]), True), "pass")
+        self.assertEqual(ar.judge(dict(self.PASS, criteria=[mine]), True), "fail", "nothing was checked at all")
+        self.assertEqual(ar.judge(dict(self.PASS, criteria=[ok, mine]), False), "fail")
+        self.assertEqual(ar.judge(dict(self.PASS, criteria=[ok, mine, {"id": "AC2", "status": "unverified", "evidence": ""}]), True), "fail")
+        self.assertIn("only you can check", ar.verdict_comment(dict(self.PASS, criteria=[ok, mine]), True, "pass", ""))
+
 
 class RunReportTest(unittest.TestCase):
     def test_turns_cost_and_denials(self):

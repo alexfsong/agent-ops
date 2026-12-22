@@ -89,7 +89,10 @@ service) isn't a question: put it in the PR under *Before you merge*.
 - `scripts/verify` before every commit of code. Never weaken, skip or delete a test or check. Never edit guardrail
   files: `.claude/settings*.json`, `.claude/hooks/`, `.claude/guard-patterns`, `scripts/agent/`, `scripts/verify`,
   `.github/workflows/`.
-- Run what you build. A test suite passing isn't the same as the thing working.
+- Run what you build. A test suite passing isn't the same as the thing working. If a person will use it through a page
+  or a service, the repo needs one command that runs it end to end with local stand-ins: a throwaway database, a fake
+  for each paid or outside service, a real browser. Add it before the last slice. The runner has Postgres' server
+  binaries (`/usr/lib/postgresql/*/bin`) and Chrome. "It needs a key or a database" isn't a reason not to have run it.
 - **How much per run:** keep going while the work is going well. Hand over after a high-risk slice, or after what a
   reviewer can check in one sitting (about 600 changed lines), or when you've used most of your turns. Don't hand
   over a single trivial slice if the next one is ready to build.

@@ -307,10 +307,12 @@ def cmd_ask(a):
 def cmd_fixed(a):
     root, repo = _root(), ak.repo_slug()
     ak.comment(repo, a.number, "🤖 **Addressed review feedback**\n\n" + _body(a) + _footer())
-    ak.add_labels(repo, a.number, ["agent:validate" if _actions() else "agent:review"])
-    ak.remove_labels(repo, a.number, ["agent:fix", "agent:wip"] + (["agent:review"] if _actions() else []))
+    # a milestone's PR always goes back through the validator, from a session too
+    check = _actions() or bool(ak.milestone_number(ak.api("GET", f"repos/{repo}/pulls/{a.number}")["head"]["ref"]))
+    ak.add_labels(repo, a.number, ["agent:validate" if check else "agent:review"])
+    ak.remove_labels(repo, a.number, ["agent:fix", "agent:wip", "agent:blocked"] + (["agent:review"] if check else []))
     _end_claim(root, a.number, "fixed")
-    print(f"PR {a.number} back in {'validation' if _actions() else 'review'}")
+    print(f"PR {a.number} back in {'validation' if check else 'review'}")
 
 
 def cmd_spec(a):
