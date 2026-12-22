@@ -40,14 +40,19 @@ In a session with the person, groom *with* them:
      `agent:review` for more than 3 days.
 5. Propose at most `$ARGUMENTS` new issues, 3 if unset (0: none, only the review; skip step 3's proposal too). Prefer the next step on an unchecked milestone over
    maintenance. Each must be:
-   - small (size s or m);
+   - **a milestone, when it serves the roadmap.** The person approves outcomes, not tasks. Propose the next open
+     roadmap milestone as **one** issue labeled `type:milestone`: Outcome, *Done when* (from the roadmap), Context and
+     pointers, what's out of scope, and the decisions only they can make, each with your recommendation. Never
+     propose its slices as separate issues, and never a second milestone while one is under way. They label it
+     `agent:ready` once, and get one PR;
+   - otherwise small (size s or m): bugs, maintenance, one-off ideas. Batch related small things into one issue;
    - self-contained: Goal, Context and pointers, Acceptance criteria (checkboxes), How to verify;
    - tied to the roadmap: the first line of Context is `Roadmap: <the goal or milestone it serves>`, or
      `Roadmap: none (maintenance)`;
    - not a duplicate (search open and recently closed issues first).
 
    Create each with:
-   `scripts/agent/gh-agent new --title "..." --body-file <file> --label type:<kind> --label prio:<p0-p3> --label size:<s|m>`
+   `scripts/agent/gh-agent new --title "..." --body-file <file> --label type:<kind> --label prio:<p0-p3> --label size:<s|m|l>`
    They land as `agent:proposed`. Never add `agent:ready` yourself.
 6. Write the review to a file and post it with `scripts/agent/gh-agent review --body-file <file>`. That replaces the
    body of the repo's one "📍 Roadmap and weekly review" issue, or opens it the first time. Keep it under about 60
@@ -56,7 +61,7 @@ In a session with the person, groom *with* them:
      proposed (#n) or no issue yet. With no roadmap, say so and link the "Write the roadmap" proposal.
    - **This week**: what shipped (merged PRs), what's stuck and who needs to do what, and the new proposals, each
      with the roadmap item it serves.
-   - **Next**: your top 3 recommendations to mark `agent:ready`, one line of reasoning each.
+   - **Next**: your top recommendations (3 at most) to mark `agent:ready`, one line of reasoning each.
    - **How to act**: "Approve a proposal or spec: label it `agent:ready`. Change it: comment, then `agent:spec`.
      Change the roadmap: edit `docs/agents/ROADMAP.md`, or comment here and next week's review proposes the edit."
    When the owner's comments ask for a roadmap change, propose it as an issue whose body is the new ROADMAP.md.

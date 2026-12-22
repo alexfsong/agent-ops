@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.3.6",
+  "kit_version": "1.4.0",
   "source": "agent-ops",
   "name": "agent-ops",
   "stack": "generic",
@@ -12,6 +12,7 @@
     ".claude/hooks/kit/session_start.py",
     ".claude/hooks/kit/stop_gate.py",
     ".claude/skills/groom/SKILL.md",
+    ".claude/skills/milestone/SKILL.md",
     ".claude/skills/next-task/SKILL.md",
     ".claude/skills/spec/SKILL.md",
     ".claude/skills/validate/SKILL.md",

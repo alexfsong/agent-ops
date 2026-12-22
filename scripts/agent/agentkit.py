@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-KIT_VERSION = "1.3.6"
+KIT_VERSION = "1.4.0"
 API_TIMEOUT = int(os.environ.get("AGENTKIT_API_TIMEOUT", "60"))
 STALE_WIP_HOURS = 24
 
@@ -41,6 +41,7 @@ LABELS = [
     ("agent:review", "5319e7", "Agent opened a PR: waiting for human review"),
     ("agent:fix", "e99695", "PR: changes requested; an agent should address the review"),
     ("agent:proposed", "c5def5", "Suggested by an agent, or a spec to approve: a human decides"),
+    ("agent:milestone", "0052cc", "Approved milestone under way: agents plan and build it, and you review one PR"),
     ("agent:spec", "bfd4f2", "Write a spec for a human to approve before anything is built"),
     ("human-only", "000000", "Agents must not work on this"),
     ("prio:p0", "b60205", "Drop everything"),
@@ -54,12 +55,13 @@ LABELS = [
     ("type:bug", "d73a4a", "Something is broken"),
     ("type:chore", "fef2c0", "Maintenance, dependencies, tooling"),
     ("type:docs", "0075ca", "Documentation"),
+    ("type:milestone", "0052cc", "A whole outcome: approve it once, review one PR at the end"),
     ("type:research", "f9d0c4", "Investigate and report; no code change expected"),
 ]
 PRIO_RANK = {"prio:p0": 0, "prio:p1": 1, "prio:p2": 2, "prio:p3": 3}
 DEFAULT_PRIO = 2
 ACTIONABLE = {"fix": 0, "now": 1, "ready": 2}  # queue buckets, in order
-STATES = ["validate", "fix", "now", "ready", "wip", "blocked", "review", "spec", "proposed", "human-only"]
+STATES = ["validate", "fix", "now", "ready", "milestone", "wip", "blocked", "review", "spec", "proposed", "human-only"]
 SPEC_LABELS = ("agent:spec", "agent:needs-plan")  # agent:needs-plan: the kit-1.2 name, still honoured
 
 
@@ -246,6 +248,8 @@ def classify(repo: str, raw: dict, weight: float = 1.0) -> dict:
         state = "validate"
     elif kind == "pr" and "agent:fix" in ls:
         state = "fix"
+    elif "agent:milestone" in ls:  # under way; agent:now and agent:ready only wake the runner
+        state = "review" if "agent:review" in ls else "milestone"
     elif "agent:now" in ls:
         state = "now"
     elif "agent:ready" in ls:
@@ -316,10 +320,71 @@ def is_bot(user: dict | None) -> bool:
     return user.get("type") == "Bot" or str(user.get("login", "")).endswith("[bot]")
 
 
+def is_trusted(c: dict) -> bool:
+    """Written by a collaborator or an app. On a public repo anyone can comment, tags and all."""
+    return is_bot(c.get("user")) or c.get("author_association", "OWNER") in TRUSTED
+
+
+def _latest(comments: list[dict], tag: str) -> dict | None:
+    found = [c for c in comments if is_trusted(c) and (c.get("body") or "").lstrip().startswith(tag)]
+    return found[-1] if found else None
+
+
 def latest_spec(comments: list[dict]) -> dict | None:
     """The newest spec comment (posted with `gh-agent spec`), or None."""
-    specs = [c for c in comments if (c.get("body") or "").lstrip().startswith(SPEC_TAG)]
-    return specs[-1] if specs else None
+    return _latest(comments, SPEC_TAG)
+
+
+# --------------------------------------------------------------------------- milestones
+# One issue, one branch, one PR. A person approves the outcome (agent:ready on a type:milestone issue, or
+# agent:milestone on any); agents keep the plan in one comment and build it slice by slice.
+MILESTONE_LABELS = ("type:milestone", "agent:milestone")
+MILESTONE_APPROVALS = ("agent:milestone", "agent:ready", "agent:now")
+PLAN_TAG = "<!-- agent-plan -->"  # `gh-agent checkpoint` keeps one plan comment per milestone, starting with it
+ASK_TAG = "### 🤖 Question (work continues)"  # `gh-agent ask`
+_MILESTONE_BRANCH_RE = re.compile(r"^claude/milestone-(\d+)-")
+_SLICES_RE = re.compile(r"^#+\s*slices\b[^\n]*$(.*?)(?=^#+\s|\Z)", re.I | re.M | re.S)
+
+
+def is_milestone(labels) -> bool:
+    return bool(set(labels) & set(MILESTONE_LABELS))
+
+
+def milestone_number(branch: str) -> int | None:
+    """The milestone issue a branch belongs to (claude/milestone-12-web-app -> 12)."""
+    m = _MILESTONE_BRANCH_RE.match(branch or "")
+    return int(m.group(1)) if m else None
+
+
+def latest_plan(comments: list[dict]) -> dict | None:
+    return _latest(comments, PLAN_TAG)
+
+
+def plan_progress(text: str) -> tuple[int, int]:
+    """(slices done, slices in all) from the top-level checkboxes under the plan's "Slices" heading."""
+    m = _SLICES_RE.search(text or "")
+    boxes = re.findall(r"^[-*] \[([ xX])\] \S", m.group(1), re.M) if m else []
+    return sum(b != " " for b in boxes), len(boxes)
+
+
+def next_slice(text: str) -> str:
+    """The first slice in the plan that isn't built yet; "" if there's none."""
+    m = _SLICES_RE.search(text or "")
+    line = re.search(r"^[-*] \[ \] (\S.*)$", m.group(1), re.M) if m else None
+    return line.group(1).strip()[:120] if line else ""
+
+
+def last_word_at(comments: list[dict]) -> str:
+    """When a person last wrote on an item in their own words (not through gh-agent); "" if never."""
+    return max((c.get("created_at") or "" for c in comments
+                if is_trusted(c) and not is_bot(c.get("user")) and FOOTER_TAG not in (c.get("body") or "")), default="")
+
+
+def is_answered(comments: list[dict]) -> bool:
+    """True when a person has commented since the newest question that blocked the item."""
+    asked = max((c.get("created_at") or "" for c in comments
+                 if is_trusted(c) and (c.get("body") or "").startswith(BLOCK_HEADER)), default="")
+    return bool(asked) and last_word_at(comments) > asked
 
 
 def has_criteria(body: str) -> bool:
@@ -373,6 +438,8 @@ def send_back(raw: dict) -> str:
     """How a person sends a blocked item back, as the footer of the block comment. A spec question goes back to the
     spec writer (agent:spec), never to agent:ready, which would build from an older spec."""
     names = {lb["name"] for lb in raw.get("labels", [])}
+    if is_milestone(names):  # the issue, or its PR: `gh-agent checkpoint` labels it type:milestone
+        return "_Answer in a comment here: work resumes by itself._"
     if "pull_request" in raw:
         how = "add `agent:fix`"
     elif names & set(SPEC_LABELS):
@@ -380,6 +447,8 @@ def send_back(raw: dict) -> str:
     else:
         how = "add `agent:ready` (or `agent:now`)"
     return f"_To send it back: answer here, remove `agent:blocked`, and {how}._"
+
+
 SESSION_URL_RE = re.compile(r"https://claude\.ai/code/(session_[A-Za-z0-9]+)")  # the footer wraps it in _italics_
 
 

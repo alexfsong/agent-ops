@@ -5,23 +5,29 @@
   agent-run plan     pick what this run does. Writes mode, number, ref, prompt and claude_args to $GITHUB_OUTPUT.
                      The weekly schedule (GROOM_SCHEDULE) or mode "groom" runs /groom instead: it proposes a few
                      issues as agent:proposed and a push lists them. Nothing is built until a person approves one.
+  agent-run daily    push one summary of the milestones under way (nothing when there are none).
   agent-run after    act on how the agent step ended: chain the next step, release or escalate the item, push.
 
 What it picks, most important first:
   1. validate a draft PR (agent:validate)   2. fix a PR (agent:fix)   3. write a spec (agent:spec)
-  4. build the top queue item (agent:now, then agent:ready). An item without a spec or acceptance criteria gets a
-     spec instead.
-It starts new work (4) only while fewer PRs than the review budget wait for you, nothing else in the repo is
-agent:wip, and the item hasn't failed MAX_ATTEMPTS times since you last approved it.
+  4. build the top queue item (agent:now, then agent:ready)
+  5. carry on with an approved milestone (type:milestone or agent:milestone): build its next slices on its one branch.
+It starts new work (4, 5) only while nothing else in the repo is agent:wip and the item hasn't failed MAX_ATTEMPTS
+times since you last approved it. 4 also waits while the review budget is full; a milestone doesn't, because its
+slices reach you as one PR at the end.
+A milestone: /milestone builds some slices and hands over (`gh-agent checkpoint`), the validator checks them, and the
+next run carries on, until the plan is done. Then its PR goes to you. A question that blocks it (agent:blocked) is
+answered by a comment: the runner sees it and resumes. Only a person's label starts a milestone, never an agent's.
 The daily cap: once MAX_RUNS_PER_DAY agent runs have happened in this repo today (UTC), nothing more runs until
 tomorrow, except a run you start by hand from the Actions tab. A push tells you when the cap is reached.
 Kit options (projects.json -> .claude/agent-kit.json): review_budget, max_wip, max_turns ({"work": 120, ...}),
-max_runs_per_day,
+max_runs_per_day, ask_first (paths agents change only with your OK: ["src/billing/"]),
 groom (proposals per weekly run, default 2; 0 writes only the review issue; "off" skips the run).
 Managed by agent-ops (`ao sync` overwrites it). Python 3.9+, standard library only.
 """
 from __future__ import annotations
 
+import datetime as dt
 import importlib.machinery
 import importlib.util
 import json
@@ -38,10 +44,15 @@ REVIEW_BUDGET = 3   # PRs waiting for a person before the runner stops starting 
 MAX_WIP = 1         # items being worked on at once in this repo (a steering session counts)
 MAX_ATTEMPTS = 2    # failed runs on an item since a person last approved it, before it needs them
 MAX_VALIDATIONS = 2  # failed validations on a PR since a person last asked for a fix, before it needs them
-MAX_RUNS_PER_DAY = 12  # agent runs per repo per UTC day (a whole item is about 3 to 5: spec, build, validate, fix)
-MAX_TURNS = {"spec": 40, "work": 150, "fix": 100, "validate": 60, "groom": 40}
+MAX_MILESTONE_VALIDATIONS = 3  # the same for a milestone's slices, counted from the last pass
+MAX_CHECKPOINTS = 25  # validations of one milestone since a person last approved or answered, before it needs them
+MAX_RUNS_PER_DAY = 30  # agent runs per repo per UTC day: a stop for runaways. The Claude plan's limit is the real pace
+MAX_TURNS = {"spec": 40, "milestone": 250, "work": 150, "fix": 100, "validate": 90, "groom": 40}
 GROOM = 2           # issues the weekly grooming run may propose
 GROOM_SCHEDULE = "47 13 * * 0"  # Sundays 13:47 UTC; the same string is a cron line in agent-run.yml
+DAILY_SCHEDULE = "12 14 * * *"  # the daily summary, 14:12 UTC: also a cron line in agent-run.yml
+MAX_CONTINUED = 3   # times in a row a milestone run may be cut off with work pushed, before that counts as a failure
+CONTINUED_TAG = "<!-- agent-run:continued -->"
 PAUSED_TAG = "<!-- agent-run:paused -->"  # usage limit reached: not counted as a failure
 WORKFLOW = "agent-run.yml"
 LIMIT_RE = re.compile(r"usage limit|limit reached|rate.?limit|out of (?:extra )?usage|resets? (?:at|in)", re.I)
@@ -75,6 +86,9 @@ class GitHub:
             self._cache[key] = fn()
         return self._cache[key]
 
+    def forget(self, key) -> None:
+        self._cache.pop(key, None)
+
     def items(self) -> list[dict]:
         return self._get("items", lambda: ak.fetch_items(self.repo))
 
@@ -94,10 +108,19 @@ class GitHub:
         return [f["filename"] for f in ak.api_list(f"repos/{self.repo}/pulls/{n}/files")]
 
     def open_prs(self) -> list[dict]:
-        return ak.api_list(f"repos/{self.repo}/pulls", {"state": "open"})
+        return self._get("prs", lambda: ak.api_list(f"repos/{self.repo}/pulls", {"state": "open"}))
+
+    def milestone_pushed_at(self, n: int) -> str:
+        """When milestone n's branch last got a commit; "" without a branch."""
+        times = []
+        for r in ak.api_list(f"repos/{self.repo}/git/matching-refs/heads/claude/milestone-{n}-"):
+            c = ak.api("GET", f"repos/{self.repo}/commits/{r['object']['sha']}")
+            times.append(c["commit"]["committer"]["date"])
+        return max(times, default="")
 
     def comment(self, n: int, body: str) -> None:
         ak.comment(self.repo, n, body)
+        self.forget(("c", n))
 
     def label(self, n: int, add=(), remove=()) -> None:
         ak.add_labels(self.repo, n, list(add))
@@ -127,13 +150,17 @@ class GitHub:
 
 # --------------------------------------------------------------------------- plan
 def options(root) -> dict:
-    o = ak.kit_options(root)
+    return options_from(ak.kit_options(root))
+
+
+def options_from(o: dict) -> dict:
     turns = dict(MAX_TURNS)
     if isinstance(o.get("max_turns"), dict):
         turns.update({k: int(v) for k, v in o["max_turns"].items() if k in turns})
     return {"review_budget": int(o.get("review_budget", REVIEW_BUDGET)), "max_wip": int(o.get("max_wip", MAX_WIP)),
             "max_turns": turns, "groom": -1 if str(o.get("groom", "")).lower() == "off" else int(o.get("groom", GROOM)),
-            "max_runs_per_day": int(o.get("max_runs_per_day", MAX_RUNS_PER_DAY))}
+            "max_runs_per_day": int(o.get("max_runs_per_day", MAX_RUNS_PER_DAY)),
+            "ask_first": [str(p) for p in o.get("ask_first") or [] if p]}
 
 
 def count_agent_runs(runs, jobs_of, stop_at: int) -> int:
@@ -178,13 +205,85 @@ def attempts(gh: GitHub, n: int, approve_labels, tag: str) -> int:
     return ak.count_tagged(gh.comments(n), tag, since)
 
 
+def _last_tagged(comments: list[dict], tag: str) -> str:
+    return max((c.get("created_at") or "" for c in comments if (c.get("body") or "").startswith(tag)), default="")
+
+
+def validations_left(gh: GitHub, pr: dict) -> int:
+    """How often PR pr may still fail validation before it needs a person. A milestone's PR is checked many times, so
+    its count starts over at each pass, and when a person answers on it."""
+    n, since = pr["number"], ak.last_human_label_at(gh.events(pr["number"]), ("agent:fix",))
+    allowed = MAX_VALIDATIONS
+    if ak.milestone_number(pr["head"]["ref"]):
+        allowed = MAX_MILESTONE_VALIDATIONS
+        since = max(since, _last_tagged(gh.comments(n), ak.VALIDATE_TAG + " pass"), ak.last_word_at(gh.comments(n)))
+    return allowed - ak.count_tagged(gh.comments(n), ak.VALIDATE_TAG + " fail", since)
+
+
+def milestone_pr(gh: GitHub, n: int) -> dict | None:
+    """Milestone n's open PR: an agent's branch in this repo, never a fork's branch of the same name."""
+    return next((p for p in gh.open_prs() if ak.milestone_number(p["head"]["ref"]) == n
+                 and (p["head"].get("repo") or {}).get("full_name") == gh.repo), None)
+
+
+def last_moved_at(gh: GitHub, n: int) -> str:
+    """When milestone n last got somewhere: a person approved it or commented, or its slices got a verdict. Updating
+    the plan doesn't count, or a run that fails after planning could repeat for ever."""
+    pr = milestone_pr(gh, n)
+    return max(ak.last_human_label_at(gh.events(n), ak.MILESTONE_APPROVALS), ak.last_word_at(gh.comments(n)),
+               _last_tagged(gh.comments(pr["number"]), ak.VALIDATE_TAG) if pr else "")
+
+
+def failed_runs(gh: GitHub, n: int, approve_labels) -> int:
+    """Runs on item n that ended without a result, since it was last approved (milestones: since it last moved)."""
+    raw = gh.issue(n)
+    if not ak.is_milestone(labels_of(raw)):
+        return attempts(gh, n, approve_labels, ak.FAILED_TAG)
+    if "pull_request" in raw:
+        since = max(ak.last_human_label_at(gh.events(n), approve_labels), ak.last_word_at(gh.comments(n)),
+                    _last_tagged(gh.comments(n), ak.VALIDATE_TAG))
+    else:
+        since = last_moved_at(gh, n)
+    return ak.count_tagged(gh.comments(n), ak.FAILED_TAG, since)
+
+
+def milestones(gh: GitHub, items: list[dict]):
+    """Milestones the runner can carry on with, as (number, branch or "", why)."""
+    states = ("milestone", "ready", "now")
+    for i in sorted((i for i in items if i["kind"] == "issue" and ak.is_milestone(i["labels"])
+                     and (i["state"] in states or i.get("stale"))), key=lambda i: (i["prio"], i.get("created_at") or "")):
+        n = i["number"]
+        if not ak.last_human_label_at(gh.events(n), ak.MILESTONE_APPROVALS):
+            continue  # only a person approves a milestone: an agent's own label doesn't count
+        pr = milestone_pr(gh, n)
+        if pr and labels_of(pr) & {"agent:validate", "agent:fix", "agent:blocked", "agent:review", "agent:wip", "human-only"}:
+            continue  # its last slices are being checked, or it's with you
+        if ak.count_tagged(gh.comments(n), ak.FAILED_TAG, last_moved_at(gh, n)) >= MAX_ATTEMPTS:
+            continue
+        done, total = ak.plan_progress((ak.latest_plan(gh.comments(n)) or {}).get("body") or "")
+        yield n, pr["head"]["ref"] if pr else "", f"milestone: {done} of {total} slices built" if total else "a milestone to plan and start"
+
+
+def unblock_answered(gh: GitHub) -> list[int]:
+    """Milestones (and their PRs) that waited for an answer and got one, as a comment from a person: under way again."""
+    done = []
+    for i in gh.items():
+        if i["state"] == "blocked" and ak.is_milestone(i["labels"]) and ak.is_answered(gh.comments(i["number"])):
+            gh.label(i["number"], add=["agent:fix" if i["kind"] == "pr" else "agent:milestone"], remove=["agent:blocked"])
+            done.append(i["number"])
+    if done:
+        gh.forget("items")
+        gh.forget("prs")
+    return done
+
+
 def candidates(gh: GitHub, opts: dict):
     """Everything the runner could do now, most important first, as (mode, number, ref, why)."""
     items = gh.items()
     by = lambda state, kind: sorted((i for i in items if i["state"] == state and i["kind"] == kind), key=ak.sort_key)
     for i in by("validate", "pr"):
         pr = _same_repo_agent_pr(gh, i["number"])
-        if pr and attempts(gh, i["number"], ("agent:fix",), ak.VALIDATE_TAG + " fail") < MAX_VALIDATIONS:
+        if pr and validations_left(gh, pr) > 0:
             yield "validate", i["number"], pr["head"]["ref"], "a draft PR waits for validation"
     for i in by("fix", "pr"):
         pr = _same_repo_agent_pr(gh, i["number"])
@@ -193,23 +292,22 @@ def candidates(gh: GitHub, opts: dict):
     for i in by("spec", "issue"):
         if attempts(gh, i["number"], ak.SPEC_LABELS, ak.FAILED_TAG) < MAX_ATTEMPTS:
             yield "spec", i["number"], "", "an issue waits for a spec"
-    waiting = [i for i in items if i["state"] == "review" and i["kind"] == "pr"]
-    if len(waiting) >= opts["review_budget"]:
-        yield "none", None, "", f"review budget full: {len(waiting)} PRs wait for you (budget {opts['review_budget']})"
-        return
     busy = [i for i in items if i["state"] == "wip" and not i.get("stale")]
     if len(busy) >= opts["max_wip"]:
         yield "none", None, "", "busy: " + ", ".join(f"#{i['number']}" for i in busy) + " in progress"
         return
-    for i in ak.build_queue(items):
-        if i["kind"] != "issue":
+    waiting = [i for i in items if i["state"] == "review" and i["kind"] == "pr"]
+    full = len(waiting) >= opts["review_budget"]
+    for i in ak.build_queue(items) if not full else []:
+        if i["kind"] != "issue" or ak.is_milestone(i["labels"]):
             continue
         if attempts(gh, i["number"], ("agent:ready", "agent:now"), ak.FAILED_TAG) >= MAX_ATTEMPTS:
             continue  # it has already been escalated to its person
-        if not ak.is_specified(i.get("body", ""), gh.comments(i["number"])):
-            yield "spec", i["number"], "", "approved, but it has no spec or acceptance criteria yet"
-        else:
-            yield "work", i["number"], "", f"top of the queue ({i['state']})"
+        yield "work", i["number"], "", f"top of the queue ({i['state']})"
+    for n, ref, why in milestones(gh, items):
+        yield "milestone", n, ref, why
+    if full:
+        yield "none", None, "", f"review budget full: {len(waiting)} PRs wait for you (budget {opts['review_budget']})"
 
 
 def decide(gh: GitHub, opts: dict, explicit_number: int | None = None, explicit_mode: str = "auto") -> dict:
@@ -225,7 +323,7 @@ def decide(gh: GitHub, opts: dict, explicit_number: int | None = None, explicit_
     mode, number, ref, why = found or ("none", None, "", "nothing to do")
     out = {"mode": mode, "number": "" if number is None else str(number), "ref": ref, "reason": why}
     if mode != "none":
-        skill = {"spec": "spec", "work": "next-task", "fix": "next-task", "validate": "validate"}[mode]
+        skill = {"spec": "spec", "milestone": "milestone", "work": "next-task", "fix": "next-task", "validate": "validate"}[mode]
         out["prompt"] = f"/{skill} {number}"
         # auto mode, as the action's default would give; allowed_bots in the workflow turns that default off
         args = ["--permission-mode auto", f"--max-turns {opts['max_turns'][mode]}"]
@@ -303,6 +401,21 @@ def guard_note(files: list[str]) -> str:
                 f.startswith(("kit/", "stacks/")) for f in hits) else ""))
 
 
+def default_branch_options(ref: str) -> dict:
+    """Kit options as the default branch has them: a PR's own copy can't change what it's held to."""
+    try:
+        return options_from(json.loads(ak.git("show", f"origin/{ref}:.claude/agent-kit.json")).get("options") or {})
+    except (RuntimeError, ValueError, OSError, AttributeError):
+        return options_from({})
+
+
+def ask_first_note(files: list[str], ask_first: list[str]) -> str:
+    """A warning when a PR touches paths the owner wants to be asked about (kit option ask_first)."""
+    hits = [f for f in files if any(f == p or f.startswith(p.rstrip("/") + "/") for p in ask_first)]
+    return ("\n\n**⚠️ This PR changes files you want to be asked about first**; read these yourself:\n"
+            + "\n".join(f"- `{f}`" for f in hits[:20])) if hits else ""
+
+
 def labels_of(raw: dict) -> set:
     return {lb["name"] for lb in raw.get("labels", [])}
 
@@ -314,7 +427,7 @@ def pr_for_issue(gh: GitHub, n: int) -> dict | None:
     return None
 
 
-def verdict_comment(v: dict, verify_ok: bool, final: str, run_url: str) -> str:
+def verdict_comment(v: dict, verify_ok: bool, final: str, run_url: str, sha: str = "") -> str:
     icon = {"pass": "✅", "fail": "❌", "unverified": "❔"}
     lines = [f"{ak.VALIDATE_TAG} {final}", f"### {'✅ Validation passed' if final == 'pass' else '❌ Validation failed'}", "",
              v.get("summary", "").strip(), "", f"**scripts/verify:** {'passed' if verify_ok else 'FAILED'}", ""]
@@ -333,7 +446,8 @@ def verdict_comment(v: dict, verify_ok: bool, final: str, run_url: str) -> str:
             fix = f" Fix: {f['fix']}" if f.get("fix") else ""
             lines.append(f"- **{f.get('severity', 'minor')}**{where}: {f.get('problem', '')}{fix}")
         lines.append("")
-    lines.append(f"_Independent validator · [run]({run_url})_" if run_url else "_Independent validator_")
+    at = f" · checked at {sha}" if sha else ""  # the next check of a milestone starts from here
+    lines.append(f"_Independent validator · [run]({run_url}){at}_" if run_url else f"_Independent validator{at}_")
     return "\n".join(lines)
 
 
@@ -392,7 +506,7 @@ def after(gh: GitHub, env: dict) -> list[str]:
             did.append("paused (usage limit)")
             return
         gh.comment(n, f"{ak.FAILED_TAG}\n🤖 The {mode} run ended without a hand-off ({outcome or 'unknown'}).{run_link}")
-        if attempts(gh, n, approve_labels, ak.FAILED_TAG) >= MAX_ATTEMPTS:
+        if failed_runs(gh, n, approve_labels) >= MAX_ATTEMPTS:
             escalate(gh, n, url, f"The runner tried {what} {MAX_ATTEMPTS} times without a result. The run logs say why{run_link}.")
             did.append("escalated")
         else:
@@ -409,6 +523,9 @@ def after(gh: GitHub, env: dict) -> list[str]:
         else:
             failed(ak.SPEC_LABELS, ["agent:spec"], "to write a spec")
         return did
+
+    if mode == "milestone":
+        return after_milestone(gh, n, raw, env, limited, did, failed)
 
     if mode in ("work", "fix"):
         if "agent:blocked" in now_labels or "agent:proposed" in now_labels:
@@ -448,15 +565,20 @@ def after(gh: GitHub, env: dict) -> list[str]:
             failed(("agent:fix",), [], "to validate this PR")
             return did
         final = judge(v, verify_ok)
-        gh.comment(n, verdict_comment(v, verify_ok, final, run_url) + guard_note(gh.pr_files(n)))
+        files, pr = gh.pr_files(n), gh.pr(n)
+        gh.comment(n, verdict_comment(v, verify_ok, final, run_url, pr["head"].get("sha", "")) + guard_note(files)
+                   + ask_first_note(files, default_branch_options(ref)["ask_first"]))
+        milestone = ak.milestone_number(pr["head"]["ref"])
+        if final == "pass" and milestone:
+            return after_checkpoint(gh, n, milestone, raw, ref)
         if final == "pass":
             gh.ready_for_review(n)
             gh.label(n, add=["agent:review"], remove=["agent:validate", "agent:wip"])
             push(f"👀 ready for review: #{n}", f"{raw.get('title', '')}\nValidated against its spec.", url, "default", "eyes")
             did.append("passed: ready for review")
             gh.dispatch(ref, "", "auto")
-        elif attempts(gh, n, ("agent:fix",), ak.VALIDATE_TAG + " fail") >= MAX_VALIDATIONS:
-            escalate(gh, n, url, f"The PR failed validation {MAX_VALIDATIONS} times. The latest verdict is above.")
+        elif validations_left(gh, pr) <= 0:
+            escalate(gh, n, url, "The PR kept failing validation. The latest verdict is above.")
             did.append("failed again: escalated")
         else:
             gh.label(n, add=["agent:fix"], remove=["agent:validate", "agent:wip"])
@@ -464,6 +586,68 @@ def after(gh: GitHub, env: dict) -> list[str]:
             gh.dispatch(ref, n, "fix")
         return did
     return did
+
+
+def after_milestone(gh: GitHub, n: int, raw: dict, env: dict, limited: bool, did: list[str], failed) -> list[str]:
+    """A /milestone run ended: on to the validator, back to the person, or another try."""
+    ref, started, url = env.get("DEFAULT_BRANCH", "main"), env.get("STARTED_AT", ""), raw.get("html_url", "")
+    comments, title = gh.comments(n), raw.get("title", "")
+    for c in comments:
+        if ak.is_trusted(c) and (c.get("body") or "").startswith(ak.ASK_TAG) and (c.get("created_at") or "") >= started:
+            text = c["body"][len(ak.ASK_TAG):].split("\n_Answer in a comment", 1)[0].strip()
+            push(f"❓ a question on #{n} (work continues)", f"{title}\n\n{text[:900]}", url, "default", "question")
+            did.append("asked without stopping")
+    plan = ak.latest_plan(comments)
+    if plan and (plan.get("created_at") or "") >= started and plan.get("id") == (first_plan(comments) or {}).get("id"):
+        _, total = ak.plan_progress(plan["body"])
+        push(f"🗺️ #{n}: planned, and building", f"{title}\n{total} slices. Nothing to approve: comment on the issue to change "
+             "the plan. You get one PR at the end.", url, "low", "world_map")
+        did.append("plan posted")
+    if "agent:blocked" in labels_of(raw):  # agent-events sends the ⛔ push for an issue
+        did.append("waits for an answer")
+        gh.dispatch(ref, "", "auto")
+        return did
+    pr = milestone_pr(gh, n)
+    if pr and "agent:validate" in labels_of(pr):
+        gh.label(n, add=["agent:milestone"], remove=["agent:wip", "agent:ready", "agent:now"])
+        gh.dispatch(ref, pr["number"], "validate")
+        did.append(f"PR #{pr['number']} to validation")
+        return did
+    if not limited and gh.milestone_pushed_at(n) >= started > "":  # cut off (turns, time), but it pushed work
+        if ak.count_tagged(comments, CONTINUED_TAG, last_moved_at(gh, n)) < MAX_CONTINUED:
+            gh.label(n, add=["agent:milestone"], remove=["agent:wip", "agent:ready", "agent:now"])
+            gh.comment(n, f"{CONTINUED_TAG}\n🤖 The run was cut off after pushing work. The next one carries on.")
+            gh.dispatch(ref, "", "auto")
+            did.append("cut off with work pushed: carries on")
+            return did
+    failed(ak.MILESTONE_APPROVALS, ["agent:milestone"], "this milestone")
+    return did
+
+
+def first_plan(comments: list[dict]) -> dict | None:
+    return next((c for c in comments if ak.is_trusted(c) and (c.get("body") or "").startswith(ak.PLAN_TAG)), None)
+
+
+def after_checkpoint(gh: GitHub, pr_n: int, n: int, pr_raw: dict, ref: str) -> list[str]:
+    """A milestone's slices passed: build the next ones, or hand the finished PR to the person."""
+    comments, issue = gh.comments(n), gh.issue(n)
+    done, total = ak.plan_progress((ak.latest_plan(comments) or {}).get("body") or "")
+    if total and done == total:
+        gh.ready_for_review(pr_n)
+        gh.label(pr_n, add=["agent:review"], remove=["agent:validate", "agent:wip"])
+        gh.label(n, add=["agent:review"], remove=["agent:wip", "agent:ready", "agent:now"])
+        push(f"🏁 ready to review: {issue.get('title', '')}", f"The whole milestone, {total} slices, in one PR (#{pr_n}). Each slice "
+             "was checked independently.", pr_raw.get("html_url", ""), "default", "checkered_flag")
+        gh.dispatch(ref, "", "auto")
+        return ["milestone finished: ready for review"]
+    gh.label(pr_n, remove=["agent:validate", "agent:wip"])
+    since = max(ak.last_human_label_at(gh.events(n), ak.MILESTONE_APPROVALS), ak.last_word_at(comments))
+    if ak.count_tagged(gh.comments(pr_n), ak.VALIDATE_TAG, since) >= MAX_CHECKPOINTS:
+        escalate(gh, n, issue.get("html_url", ""), f"{MAX_CHECKPOINTS} checks since you last looked, with {done} of {total} slices "
+                 "built. That's more than a milestone should take: is it still going the right way?")
+        return ["too many checkpoints: escalated"]
+    gh.dispatch(ref, "", "auto")
+    return [f"checkpoint passed: {done} of {total} slices"]
 
 
 def after_groom(gh: GitHub, env: dict, limited: bool) -> list[str]:
@@ -487,6 +671,40 @@ def after_groom(gh: GitHub, env: dict, limited: bool) -> list[str]:
          url, "default" if new else "low", "card_index_dividers")
     did = [f"{len(new)} new proposal(s): " + ", ".join(f"#{i['number']}" for i in new)] if new else ["groomed: nothing new to propose"]
     return did + (["review issue updated"] if fresh else [])
+
+
+def daily(gh: GitHub, now: str = "") -> str:
+    """The daily summary of the milestones under way, as one push. "" (and no push) when there are none."""
+    day_ago = (ak.parse_ts(now) or ak.now_utc()) - dt.timedelta(days=1)
+    since, lines, needs, urls = day_ago.strftime("%Y-%m-%dT%H:%M:%SZ"), [], False, []
+    for i in gh.items():
+        if i["kind"] != "issue" or not ak.is_milestone(i["labels"]) or i["state"] not in \
+                ("milestone", "ready", "now", "wip", "blocked", "review"):
+            continue
+        n, comments, pr = i["number"], gh.comments(i["number"]), milestone_pr(gh, i["number"])
+        plan = (ak.latest_plan(comments) or {}).get("body") or ""
+        done, total = ak.plan_progress(plan)
+        checked = sum(1 for c in gh.comments(pr["number"]) if (c.get("body") or "").startswith(ak.VALIDATE_TAG + " pass")
+                      and (c.get("created_at") or "") > since) if pr else 0
+        if i["state"] == "blocked" or (pr and "agent:blocked" in labels_of(pr)):
+            what, needs = "⛔ waits for your answer", True
+        elif i["state"] == "review" or (pr and "agent:review" in labels_of(pr)):
+            what, needs = "🏁 ready for you to review", True
+        else:
+            what = f"next: {ak.next_slice(plan)}" if ak.next_slice(plan) else "starts next" if not total else "final check"
+        lines.append(f"#{n} {i['title']}: " + (f"{done} of {total} slices built" + (f", {checked} check{'s' * (checked != 1)} passed since "
+                     "yesterday" if checked else "") + "; " if total else "") + what)
+        asked = sum(1 for c in comments if ak.is_trusted(c) and (c.get("body") or "").startswith(ak.ASK_TAG)
+                    and (c.get("created_at") or "") > ak.last_word_at(comments))
+        if asked:
+            lines.append(f"  ❓ {asked} open question{'s' * (asked != 1)}; work goes on meanwhile")
+        urls.append(i["url"])
+    if not lines:
+        return ""
+    text = "\n".join(lines)
+    push(f"☀️ {gh.repo.split('/')[-1]}: today", text, urls[0] if len(urls) == 1 else f"https://github.com/{gh.repo}/issues",
+         "default" if needs else "low", "sunny")
+    return text
 
 
 def after_cap(env: dict) -> None:
@@ -519,11 +737,14 @@ def write_outputs(out: dict) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if not argv or argv[0] not in ("plan", "after"):
+    if not argv or argv[0] not in ("plan", "after", "daily"):
         print(__doc__)
         return 2
     repo = ak.repo_slug()
     gh = GitHub(repo)
+    if argv[0] == "daily":
+        print("agent-run: " + (daily(gh) or "no milestone under way, so no summary"))
+        return 0
     if argv[0] == "plan":
         if os.environ.get("HAS_CLAUDE_TOKEN") != "true":
             out = {"mode": "none", "number": "", "ref": "", "reason": "no CLAUDE_CODE_OAUTH_TOKEN secret: run `ao secrets <project> --claude`"}
@@ -534,6 +755,8 @@ def main(argv: list[str]) -> int:
             if mode == "groom" or os.environ.get("SCHEDULE", "") == GROOM_SCHEDULE:
                 out = groom_plan(opts)
             else:
+                for m in unblock_answered(gh):
+                    print(f"agent-run: #{m} got its answer: under way again")
                 out = decide(gh, opts, int(n) if n.isdigit() else None, mode)
             by_hand = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and \
                 os.environ.get("GITHUB_ACTOR", "") not in ("github-actions[bot]", "github-actions", "")

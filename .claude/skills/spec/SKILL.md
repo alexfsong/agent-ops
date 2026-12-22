@@ -18,7 +18,8 @@ else could check the result.
    - Read the code the issue touches, `CLAUDE.md`, `docs/agents/DECISIONS.md` and `docs/agents/ROADMAP.md`.
 3. **Ask, or assume.** If a question blocks a correct spec (the goal is unclear, or two readings lead to different
    results), ask it with `scripts/agent/gh-agent block <n> "<the question, with the options you see>"` and stop.
-   For smaller gaps, choose the conservative reading and list it under *Assumptions and risks*.
+   Decide everything smaller yourself, and list it under *Assumptions and risks*: a spec that ends in a list of
+   questions hands the work back.
 4. **Write the spec** to a temp file, in this shape:
 
    ```markdown
@@ -61,9 +62,9 @@ else could check the result.
    agent:human-only), not the queue.` Or split off the part that doesn't touch them.
    A spec that changes the kit's source says so under *Assumptions and risks*. The change reaches every project
    after `ao sync`, which agent-ops' kit-sync workflow runs after merge, so don't make syncing a criterion.
-5. **Size l: split it.** Don't spec the whole thing. Post the split as the spec, with a one-line goal for each part.
-   Create each part with `scripts/agent/gh-agent new --title "…" --body-file <file> --label agent:spec`, so that each
-   one gets its own spec.
+5. **Size l: propose a milestone, not a pile of issues.** Post a spec with the outcome, its *Done when* and the slices
+   you expect, and label the issue `type:milestone` (`gh-agent label <n> +type:milestone`). One approval then covers
+   the whole of it, and agents adjust the slices as they build.
 6. **Post it:** `scripts/agent/gh-agent spec <n> --body-file <file> --size <s|m|l>`. This labels the issue
    `agent:proposed`. Don't add `agent:ready`: a person approves the spec.
 
