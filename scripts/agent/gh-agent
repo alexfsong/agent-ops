@@ -15,6 +15,11 @@ Managed by agent-ops (`ao sync` overwrites it).
   gh-agent block N "question"          ask a human; agent:blocked; ends the claim
   gh-agent release N [--reason T]      give an item back to the queue
   gh-agent spec N (--body-file F | --body T) [--size s|m|l]   post the spec for approval (agent:proposed)
+  gh-agent spec N --approved ...       the item is already approved: post its spec and keep building
+  gh-agent plan N --plan-file P        milestone N: post its plan, or update it (one comment, kept current)
+  gh-agent checkpoint N --title T --plan-file P --body-file F   milestone N: push its branch, update the plan and its
+                                       one draft PR, and hand over to the validator
+  gh-agent ask N "question"            ask without stopping (milestones): say what you assume meanwhile
   gh-agent pr --title T (--body-file F | --body T) [--issue N] [--base B] [--draft]
   gh-agent fixed PR (--body-file F | --body T)   after addressing review feedback on PR
   gh-agent pr-feedback PR              reviews, inline comments and conversation
@@ -150,8 +155,11 @@ def cmd_claim(a):
     if item["state"] == "blocked" and not a.force:
         sys.exit(f"#{a.number} is agent:blocked waiting for a human answer")
     ak.add_labels(repo, a.number, ["agent:wip"])
-    ak.remove_labels(repo, a.number, ["agent:ready", "agent:now", *ak.SPEC_LABELS])
-    ak.comment(repo, a.number, "🤖 **Claimed by an agent.** I'll open a PR or ask here if I get stuck." + _footer())
+    ak.remove_labels(repo, a.number, ["agent:ready", "agent:now", *(["agent:blocked"] if a.force else []), *ak.SPEC_LABELS])
+    if ak.is_milestone(item["labels"]):  # it's claimed once per run: the label is enough, a comment each time is noise
+        ak.add_labels(repo, a.number, ["agent:milestone"])
+    else:
+        ak.comment(repo, a.number, "🤖 **Claimed by an agent.** I'll open a PR or ask here if I get stuck." + _footer())
     ak.save_claim(root, {"repo": repo, "number": a.number, "kind": item["kind"], "title": item["title"],
                          "status": "claimed", "claimed_at": ak.now_utc().isoformat(timespec="seconds"),
                          "session": ak.session_link(), "gate_blocks": 0})
@@ -197,8 +205,10 @@ def cmd_block(a):
 
 def cmd_release(a):
     root, repo = _root(), ak.repo_slug()
+    raw = ak.api("GET", f"repos/{repo}/issues/{a.number}")
+    milestone = "pull_request" not in raw and ak.is_milestone(lb["name"] for lb in raw["labels"])
     ak.remove_labels(repo, a.number, ["agent:wip"])
-    ak.add_labels(repo, a.number, ["agent:ready"])
+    ak.add_labels(repo, a.number, ["agent:milestone" if milestone else "agent:ready"])
     ak.comment(repo, a.number, f"🤖 Released back to the queue. {a.reason or ''}".strip() + _footer())
     _end_claim(root, a.number, "released")
     print(f"#{a.number} released")
@@ -237,6 +247,63 @@ def cmd_pr(a):
     print(pr["html_url"])
 
 
+def _post_plan(repo: str, number: int, path: str) -> tuple[int, int]:
+    """Write milestone `number`'s plan into its one plan comment. Returns (slices done, slices in all)."""
+    plan = Path(path).read_text().strip()
+    done, total = ak.plan_progress(plan)
+    if not total:
+        sys.exit('gh-agent: the plan needs a "## Slices" section with one top-level "- [ ]" line per slice')
+    text = f"{ak.PLAN_TAG}\n{plan}" + _footer()
+    old = ak.latest_plan(ak.api_list(f"repos/{repo}/issues/{number}/comments"))
+    try:
+        if not old:
+            raise ak.GitHubError("no plan yet")
+        ak.api("PATCH", f"repos/{repo}/issues/comments/{old['id']}", {"body": text})
+    except ak.GitHubError:  # the first plan, or one posted by someone this login can't edit: the newest counts
+        ak.comment(repo, number, text)
+    return done, total
+
+
+def cmd_plan(a):
+    done, total = _post_plan(ak.repo_slug(), a.number, a.plan_file)
+    print(f"#{a.number}: plan posted, {done} of {total} slices built")
+
+
+def cmd_checkpoint(a):
+    """Hand over a milestone's finished slices: one branch, one plan comment, one draft PR, then the validator."""
+    root, repo = _root(), ak.repo_slug()
+    branch, base = ak.current_branch(root), a.base or ak.default_branch(root)
+    if ak.milestone_number(branch) != a.number:
+        sys.exit(f"gh-agent: you're on {branch!r}; milestone #{a.number} is built on claude/milestone-{a.number}-<slug>")
+    body = Path(a.body_file).read_text().strip()
+    if ak.git("status", "--porcelain", cwd=root):
+        sys.exit("gh-agent: commit (or drop) your changes first: the validator only sees what's pushed")
+    ak.git("push", "-u", "origin", f"HEAD:refs/heads/{branch}", cwd=root, timeout=300)
+    done, total = _post_plan(repo, a.number, a.plan_file)
+    if f"Closes #{a.number}" not in body:
+        body = f"Closes #{a.number}\n\n" + body
+    owner = repo.split("/")[0]
+    existing = ak.api("GET", f"repos/{repo}/pulls", params={"head": f"{owner}:{branch}", "state": "open"})
+    if existing:
+        pr = existing[0]
+        ak.api("PATCH", f"repos/{repo}/pulls/{pr['number']}", {"title": a.title, "body": body + _footer()})
+    else:
+        pr = ak.api("POST", f"repos/{repo}/pulls", {"title": a.title, "head": branch, "base": base,
+                                                     "body": body + _footer(), "draft": True})
+    ak.add_labels(repo, pr["number"], ["agent:validate", "type:milestone"])
+    ak.remove_labels(repo, pr["number"], ["agent:fix", "agent:wip", "agent:review"])
+    ak.add_labels(repo, a.number, ["agent:milestone"])
+    ak.remove_labels(repo, a.number, ["agent:wip", "agent:now", "agent:ready", "agent:review"])
+    _end_claim(root, a.number, "checkpoint", pr=pr["html_url"])
+    print(f"{pr['html_url']} · {done} of {total} slices built, on to the validator")
+
+
+def cmd_ask(a):
+    text = (a.question if a.question != "-" else sys.stdin.read()).strip()
+    ak.comment(ak.repo_slug(), a.number, f"{ak.ASK_TAG}\n\n{text}\n\n_Answer in a comment here. Work goes on meanwhile._" + _footer())
+    print(f"#{a.number}: asked; keep going with what doesn't depend on it")
+
+
 def cmd_fixed(a):
     root, repo = _root(), ak.repo_slug()
     ak.comment(repo, a.number, "🤖 **Addressed review feedback**\n\n" + _body(a) + _footer())
@@ -253,6 +320,10 @@ def cmd_spec(a):
     body = _body(a).strip()
     if not body:
         sys.exit("gh-agent: the spec is empty")
+    if a.approved:  # a person already approved the item: this is the contract, not a request
+        ak.comment(repo, a.number, f"{ak.SPEC_TAG}\n{body}" + _footer())
+        print(f"#{a.number}: spec posted; keep building")
+        return
     ak.comment(repo, a.number, f"{ak.SPEC_TAG}\n{body}\n\n_To approve: add `agent:ready` (queue) or `agent:now` (next). "
                                "To change it: comment what's wrong, then add `agent:spec` again._" + _footer())
     sizes = ["size:s", "size:m", "size:l"]
@@ -342,7 +413,11 @@ def main():
     s = sp.add_parser("block"); s.add_argument("number", type=int); s.add_argument("question"); s.set_defaults(fn=cmd_block)
     s = sp.add_parser("release"); s.add_argument("number", type=int); s.add_argument("--reason"); s.set_defaults(fn=cmd_release)
     s = sp.add_parser("spec"); s.add_argument("number", type=int); s.add_argument("--body"); s.add_argument("--body-file")
-    s.add_argument("--size", choices=["s", "m", "l"]); s.set_defaults(fn=cmd_spec)
+    s.add_argument("--size", choices=["s", "m", "l"]); s.add_argument("--approved", action="store_true"); s.set_defaults(fn=cmd_spec)
+    s = sp.add_parser("checkpoint"); s.add_argument("number", type=int); s.add_argument("--title", required=True)
+    s.add_argument("--plan-file", required=True); s.add_argument("--body-file", required=True); s.add_argument("--base"); s.set_defaults(fn=cmd_checkpoint)
+    s = sp.add_parser("plan"); s.add_argument("number", type=int); s.add_argument("--plan-file", required=True); s.set_defaults(fn=cmd_plan)
+    s = sp.add_parser("ask"); s.add_argument("number", type=int); s.add_argument("question"); s.set_defaults(fn=cmd_ask)
     s = sp.add_parser("pr"); s.add_argument("--title", required=True); s.add_argument("--body"); s.add_argument("--body-file")
     s.add_argument("--issue", type=int); s.add_argument("--base"); s.add_argument("--draft", action="store_true"); s.set_defaults(fn=cmd_pr)
     s = sp.add_parser("fixed"); s.add_argument("number", type=int); s.add_argument("--body"); s.add_argument("--body-file"); s.set_defaults(fn=cmd_fixed)
