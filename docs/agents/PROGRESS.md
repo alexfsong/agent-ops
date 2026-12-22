@@ -6,6 +6,12 @@
 - **First trial:** montessori #14, the web app. Watch for: a checkpoint reaches the validator and the next run starts by
   itself; the plan comment is edited in place (claude[bot] can edit only its own comments; otherwise the newest plan
   counts); a comment on a blocked milestone wakes the runner; the ☀️ summary arrives at about 14:12 UTC.
+- **First run (2026-12-22):** all four slices in one 14-minute run (51 turns), then one draft PR, the validator, one fix and a
+  second check, each started by itself. It then stopped for the owner, because nobody could check the outcome without a
+  database, a passkey and an API key. Trying it with local stand-ins found a page that crashed in a real browser.
+- **Kit 1.4.1:** the last slice needs an end-to-end run with stand-ins; the validator can mark a criterion `owner` (only a
+  person can check it) without failing the PR; `gh-agent fixed` from a session sends a milestone's PR to the validator;
+  kit-sync names the version it hands out.
 - **Not known yet:** whether the Claude App may push a merge of `main` that carries workflow changes (GitHub may
   want its `workflows` permission). If not, merge `main` into the milestone branch from a session.
 

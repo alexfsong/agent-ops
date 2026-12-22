@@ -59,6 +59,8 @@ class FakeApi:
             self.prs.append({"number": 9, "html_url": "https://x/9", **body})
             return self.prs[0]
         if path == "pulls/9":
+            if method == "GET":
+                return {**self.prs[0], "head": {"ref": self.prs[0]["head"]}}
             self.prs[0].update(body)
             return self.prs[0]
         raise AssertionError((method, path))
@@ -142,6 +144,16 @@ class MilestoneCommandsTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "claude/milestone-3"):
             self.checkpoint()
         self.assertEqual(self.api.prs, [])
+
+    def test_a_fix_from_a_session_goes_back_to_the_validator(self):
+        self.checkpoint()
+        self.api.items[9]["labels"] = ["agent:blocked", "agent:fix", "agent:milestone"]
+        with mock.patch.dict(os.environ, {"AGENT_RUNNER": ""}):
+            self.assertIn("validation", self.gha("fixed", "9", "--body", "ran it in a browser"))
+        self.assertEqual(self.api.items[9]["labels"], ["agent:milestone", "agent:validate"])
+        self.api.prs[0]["head"] = "claude/issue-3-x"
+        with mock.patch.dict(os.environ, {"AGENT_RUNNER": ""}):
+            self.assertIn("review", self.gha("fixed", "9", "--body", "done"))
 
     def test_questions(self):
         self.gha("claim", "3")

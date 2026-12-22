@@ -2,6 +2,7 @@
 import importlib.machinery
 import importlib.util
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -70,6 +71,13 @@ class KitSyncTest(unittest.TestCase):
 
     def test_branch_name(self):
         self.assertEqual(kit_sync.branch_name("1.3.4", "abcdef1234"), "agent-kit/1.3.4-abcdef1")
+
+    def test_version_comes_from_the_kit_being_synced(self):
+        with tempfile.TemporaryDirectory() as d:
+            for where, v in (("scripts/agent", "1.0.0"), ("kit/managed/scripts/agent", "1.1.0")):
+                (Path(d) / where).mkdir(parents=True)
+                (Path(d) / where / "agentkit.py").write_text(f'KIT_VERSION = "{v}"\n')
+            self.assertEqual(kit_sync.kit_version(Path(d)), "1.1.0")
 
 
 class ProjectSetupTest(unittest.TestCase):

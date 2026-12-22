@@ -2,6 +2,10 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-22 · **What only a person can check doesn't fail validation (kit 1.4.1).** The first milestone PR failed twice on
+  "needs a live key", which no fix could change, so it never reached the person who has the key. Such criteria are now
+  `owner`: shown as 👤 on the PR, allowed only beside criteria that passed, and only after a run with local stand-ins.
+  This loosens the validator by exactly that much. Alternative: give agents live keys and the real database (no).
 - 2026-12-22 · **You approve milestones, not tasks (kit 1.4.0).** The owner: "I'm getting too interrupted with random
   slices and tiny implementation details for approval." The numbers agreed: montessori's #9 waited 5 days for a label
   and took 3 minutes to build. So one `agent:ready` on a `type:milestone` issue covers the whole outcome. Agents plan
