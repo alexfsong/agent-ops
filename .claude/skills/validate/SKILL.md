@@ -30,12 +30,18 @@ Never edit, commit or push. Never merge, close or relabel anything: the runner a
      outcome, add one criterion for it (id `OUTCOME`), and check that the PR's *Try this* steps work.
 3. **Checks.** When the runner calls you, it has already run `scripts/verify`, and the output is in the file named by
    `$AGENT_VERIFY_LOG`: read its end. Otherwise, run `scripts/verify` yourself.
-4. **Each criterion** is pass, fail or unverified, with the evidence you saw. Evidence is one of:
+4. **Each criterion** is pass, fail, unverified or owner, with the evidence you saw. Evidence is one of:
    - a test that exercises the criterion (give its name, and check that it really asserts the behaviour);
    - a command you ran, and what it printed;
    - `file:line`.
 
-   "The code looks right" isn't evidence. If you can run something to check a criterion, run it.
+   "The code looks right" isn't evidence. If you can run something to check a criterion, run it. If the repo has an
+   end-to-end command (its README or `CLAUDE.md` names it), run it for anything a person sees.
+
+   **owner** is only for what no agent can check: production settings, a live account or key, a real device, whether
+   something is any good. Use it when everything around it was run with local stand-ins (a throwaway database, a fake
+   service, a real browser) and the PR tells the person what to try. If stand-ins were possible and nobody ran them,
+   it's unverified, and the finding is "add an end-to-end run".
 5. **Also check:**
    - every behaviour change comes with a new or updated test, and no test was weakened, skipped or deleted;
    - nothing changed outside the spec's scope (changes made in passing count against the PR);
@@ -49,7 +55,7 @@ Never edit, commit or push. Never merge, close or relabel anything: the runner a
    - no secrets and no debugging leftovers;
    - the PR body maps each criterion to its evidence, and what it claims is true.
 6. **Verdict.**
-   - **pass**: only if every criterion passes, verification passed and you found nothing blocking.
+   - **pass**: only if every criterion is pass or owner, verification passed and you found nothing blocking.
    - **fail**: otherwise. Give findings the builder can act on: what's wrong, where, and what would fix it,
      with the blocking findings first.
 

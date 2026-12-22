@@ -63,7 +63,7 @@ VERDICT_SCHEMA = {
         "summary": {"type": "string"},
         "criteria": {"type": "array", "items": {"type": "object", "properties": {
             "id": {"type": "string"}, "criterion": {"type": "string"},
-            "status": {"type": "string", "enum": ["pass", "fail", "unverified"]},
+            "status": {"type": "string", "enum": ["pass", "fail", "unverified", "owner"]},
             "evidence": {"type": "string"}}, "required": ["id", "status", "evidence"]}},
         "findings": {"type": "array", "items": {"type": "object", "properties": {
             "severity": {"type": "string", "enum": ["blocking", "minor"]},
@@ -428,9 +428,11 @@ def pr_for_issue(gh: GitHub, n: int) -> dict | None:
 
 
 def verdict_comment(v: dict, verify_ok: bool, final: str, run_url: str, sha: str = "") -> str:
-    icon = {"pass": "✅", "fail": "❌", "unverified": "❔"}
+    icon = {"pass": "✅", "fail": "❌", "unverified": "❔", "owner": "👤"}
     lines = [f"{ak.VALIDATE_TAG} {final}", f"### {'✅ Validation passed' if final == 'pass' else '❌ Validation failed'}", "",
              v.get("summary", "").strip(), "", f"**scripts/verify:** {'passed' if verify_ok else 'FAILED'}", ""]
+    if any(c.get("status") == "owner" for c in v.get("criteria") or []):
+        lines += ["👤 = only you can check this one: try it yourself.", ""]
     if v.get("criteria"):
         lines += ["| | Criterion | Evidence |", "|---|---|---|"]
         for c in v["criteria"]:
@@ -452,12 +454,15 @@ def verdict_comment(v: dict, verify_ok: bool, final: str, run_url: str, sha: str
 
 
 def judge(v: dict | None, verify_ok: bool) -> str:
-    """The harness decides, not the model: pass needs the validator's pass, a passing verify, and no blocking finding."""
+    """The harness decides, not the model: pass needs the validator's pass, a passing verify, and no blocking finding.
+    A criterion only a person can check ("owner": production settings, a live account, a real device) doesn't fail the
+    PR, or it could never reach that person. But something must have passed: a PR can't be all "check it yourself"."""
     if not v or v.get("verdict") != "pass" or not verify_ok:
         return "fail"
     if any(f.get("severity") == "blocking" for f in v.get("findings") or []):
         return "fail"
-    if any(c.get("status") != "pass" for c in v.get("criteria") or []):
+    statuses = [c.get("status") for c in v.get("criteria") or []]
+    if any(s not in ("pass", "owner") for s in statuses) or ("owner" in statuses and "pass" not in statuses):
         return "fail"
     return "pass"
 
