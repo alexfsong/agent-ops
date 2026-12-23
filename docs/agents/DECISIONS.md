@@ -2,6 +2,10 @@
 
 Why things are the way they are. Newest first. One entry per decision: date, decision, why, alternatives.
 
+- 2026-12-23 · **news-aggregator is retired.** The owner: "the news digest is not necessary anymore with duet and muse."
+  It left `projects.json`. The repo gets archived rather than deleted, which keeps the past digests: they sit on
+  `claude/intelligent-gates-*` branches, because its routine never pushed to `main`. `allow_default_push` stays in the
+  kit for future projects with generated output.
 - 2026-12-22 · **What only a person can check doesn't fail validation (kit 1.4.1).** The first milestone PR failed twice on
   "needs a live key", which no fix could change, so it never reached the person who has the key. Such criteria are now
   `owner`: shown as 👤 on the PR, allowed only beside criteria that passed, and only after a run with local stand-ins.

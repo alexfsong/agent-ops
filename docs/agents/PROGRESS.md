@@ -9,6 +9,8 @@
 - **First run (2026-12-22):** all four slices in one 14-minute run (51 turns), then one draft PR, the validator, one fix and a
   second check, each started by itself. It then stopped for the owner, because nobody could check the outcome without a
   database, a passkey and an API key. Trying it with local stand-ins found a page that crashed in a real browser.
+- **Second milestone (2026-12-23):** dst-syndicate #12, the voting page: one approval, three slices in one 12-minute run, first check
+  passed, PR #13 with the owner 15 minutes after approval. No questions asked.
 - **Kit 1.4.1:** the last slice needs an end-to-end run with stand-ins; the validator can mark a criterion `owner` (only a
   person can check it) without failing the PR; `gh-agent fixed` from a session sends a milestone's PR to the validator;
   kit-sync names the version it hands out.
@@ -78,15 +80,15 @@ First build and validation (2026-12-11, #4 → PR #6):
   start runs immediately, so the schedule only matters for retries.
 
 ## Projects
-- dst-syndicate, news-aggregator, montessori: kit 1.3.3 merged on 2026-12-16 (phase 2), with the runner off.
-- news-aggregator: `allow_default_push: digests/**, state/**`. Its digest routine pushes from inside the CLI (the
-  guard never sees it).
+- dst-syndicate and montessori: active, kit 1.4.1, runner on.
+- news-aggregator: retired on 2026-12-23 (see DECISIONS) and out of `projects.json`. The owner archives the repo and
+  turns off its `ai-news-biweekly` routine by hand; agents can do neither.
+- lebouef-list (the TickTick connector's server): next to join, once its code is on GitHub.
 - montessori: `session_start: quiet`. No worker schedule: agents only take issues you file or `/fleet run`.
 - agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 
 ## Next up
-- Focus: dst-syndicate and montessori (plus agent-ops). news-aggregator is `paused` in `projects.json`: kit sync,
-  the board and `project-setup all` skip it. Its own digest routine still runs.
+- Focus: dst-syndicate and montessori (plus agent-ops), then lebouef-list.
 - You: in agent-ops → Actions → project-setup, run it for `dst-syndicate montessori` (space-separated) with the runner `on`. That
   run is also project-setup's first live test.
 - You: in the "Agents" project, pick Board layout grouped by "Agent" (views can't be set by API).

@@ -35,7 +35,7 @@ Per-project options live in `projects.json` under `kit_options`. `ao sync` write
   reads the queue itself, so agent sessions lose nothing.
 - `"allow_default_push": ["digests/**", ...]` lets a plain, fast-forward push to the default branch
   through when every file it changes matches a glob. This is for routines that commit generated output,
-  like news-aggregator's daily digest. Code changes still need a PR, and anything the guard can't
+  like a scheduled digest. Code changes still need a PR, and anything the guard can't
   establish (no origin ref, not a fast-forward) is refused.
 
 The verify stamp is a hash of the working tree (code only: `*.md` and `docs/**` are excluded), stored in

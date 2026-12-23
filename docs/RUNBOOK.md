@@ -175,7 +175,7 @@ back to `"active"` (or delete the line) to resume; the next kit-sync run brings 
 
 Set `kit_options` on a project in `projects.json` and merge: kit-sync writes them into that repo. Examples:
 ```json
-{"name": "news-aggregator", "kit_options": {"allow_default_push": ["digests/**", "state/**"]}}
+{"name": "my-digest", "kit_options": {"allow_default_push": ["digests/**", "state/**"]}}
 {"name": "montessori", "kit_options": {"session_start": "quiet"}}
 {"name": "dst-syndicate", "kit_options": {"max_runs_per_day": 20, "groom": 3, "review_budget": 2}}
 ```
