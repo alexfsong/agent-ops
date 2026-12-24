@@ -32,20 +32,6 @@
       }
     },
     {
-      "name": "news-aggregator",
-      "repo": "alexfsong/news-aggregator",
-      "stack": "python",
-      "weight": 1,
-      "status": "paused",
-      "kit_options": {
-        "allow_default_push": [
-          "digests/**",
-          "state/**"
-        ]
-      },
-      "notes": "Scheduled AI news digest. Its own digest routine (environment news-aggregator-env) commits digests/ and state/ to the default branch and emails via Resend."
-    },
-    {
       "name": "montessori",
       "repo": "alexfsong/montessori",
       "stack": "generic",
