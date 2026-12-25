@@ -83,7 +83,8 @@ First build and validation (2026-12-11, #4 → PR #6):
 - dst-syndicate and montessori: active, kit 1.4.1, runner on.
 - news-aggregator: retired on 2026-12-23 (see DECISIONS) and out of `projects.json`. The owner archives the repo and
   turns off its `ai-news-biweekly` routine by hand; agents can do neither.
-- lebouef-list (the TickTick connector's server): next to join, once its code is on GitHub.
+- lebouef-list (the TickTick connector's server): on GitHub since 2026-12-24, private, kit in its first PR. Its runner starts after
+  project-setup runs for it. Agents get the repo only: no server access, no tokens, no real tasks.
 - montessori: `session_start: quiet`. No worker schedule: agents only take issues you file or `/fleet run`.
 - agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 
