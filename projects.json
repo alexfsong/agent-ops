@@ -44,6 +44,17 @@
         ]
       },
       "notes": "Socratic tutor skill + progress page artifact. Mostly used for lessons, so the session start stays quiet. No worker schedule: agents only take issues you file."
+    },
+    {
+      "name": "lebouef-list",
+      "repo": "alexfsong/lebouef-list",
+      "stack": "python",
+      "kit_options": {
+        "ask_first": [
+          "deploy"
+        ]
+      },
+      "notes": "Task assistant over TickTick (MCP server). Private. Agents never get the server, its tokens or real tasks; the owner deploys by hand."
     }
   ]
 }
