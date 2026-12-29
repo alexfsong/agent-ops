@@ -85,6 +85,8 @@ First build and validation (2026-12-11, #4 → PR #6):
   turns off its `ai-news-biweekly` routine by hand; agents can do neither.
 - lebouef-list (the TickTick connector's server): on GitHub since 2026-12-24, private, kit in its first PR. Its runner starts after
   project-setup runs for it. Agents get the repo only: no server access, no tokens, no real tasks.
+- dora (local-first code exploration): registered 2026-12-29, `kit_sync: manual`. When the registration merges, kit-sync opens the kit PR in
+  dora and leaves it for the owner. Its runner starts after project-setup runs for it.
 - montessori: `session_start: quiet`. No worker schedule: agents only take issues you file or `/fleet run`.
 - agent-ops: on its own kit. Soma: empty on GitHub; bootstrap when it has code.
 

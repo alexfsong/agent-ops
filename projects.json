@@ -55,6 +55,13 @@
         ]
       },
       "notes": "Task assistant over TickTick (MCP server). Private. Agents never get the server, its tokens or real tasks; the owner deploys by hand."
+    },
+    {
+      "name": "dora",
+      "repo": "alexfsong/dora",
+      "stack": "node",
+      "kit_sync": "manual",
+      "notes": "Local-first code exploration (pnpm workspace, Node 24+). Public. Kit sync stays manual until its scripts/verify builds before type checking."
     }
   ]
 }
