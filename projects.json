@@ -60,8 +60,7 @@
       "name": "dora",
       "repo": "alexfsong/dora",
       "stack": "node",
-      "kit_sync": "manual",
-      "notes": "Local-first code exploration (pnpm workspace, Node 24+). Public. Kit sync stays manual until its scripts/verify builds before type checking."
+      "notes": "Local-first code exploration (pnpm workspace, Node 24+). Public: nothing from private projects goes in its issues or PRs."
     }
   ]
 }
